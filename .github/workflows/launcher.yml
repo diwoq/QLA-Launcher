@@ -12,7 +12,7 @@ jobs:
   check:
     strategy:
       matrix:
-        os: [windows-latest, ubuntu-24.04, ubuntu-24.04-arm]
+        os: [windows-latest, windows-11-arm, ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -28,7 +28,9 @@ jobs:
         run: |
           python -m pip install 'cryptography>=44'
           key=$(tr -d '[:space:]' < game-public.hex)
-          cmake -S code/launcher -B build/launcher -DCMAKE_BUILD_TYPE=Release -DQLA_PUBLIC_KEY="$key"
+          args=()
+          if [[ "$RUNNER_OS" == Windows && "$RUNNER_ARCH" == ARM64 ]]; then args=(-A ARM64); fi
+          cmake "${args[@]}" -S code/launcher -B build/launcher -DCMAKE_BUILD_TYPE=Release -DQLA_PUBLIC_KEY="$key"
       - run: cmake --build build/launcher --config Release --parallel 4
       - name: Test signed updates
         shell: bash
@@ -51,4 +53,22 @@ jobs:
         with:
           name: linux-${{ runner.arch }}
           path: qla-launcher-linux-*.tar.gz
+          if-no-files-found: error
+
+      - name: Verify native Windows binaries and package the launcher
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $expected = if ($env:RUNNER_ARCH -eq 'ARM64') { 0xaa64 } else { 0x8664 }
+          foreach ($name in 'qla-launcher','launcher-tests') {
+            $bytes = [IO.File]::ReadAllBytes("build/launcher/Release/$name.exe")
+            if ([BitConverter]::ToUInt16($bytes, [BitConverter]::ToInt32($bytes,60)+4) -ne $expected) { throw "Wrong architecture for $name" }
+          }
+          $suffix = if ($env:RUNNER_ARCH -eq 'ARM64') { 'win-arm64' } else { 'win64' }
+          Compress-Archive build/launcher/Release/qla-launcher.exe "qla-launcher-$suffix.zip"
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows'
+        with:
+          name: windows-${{ runner.arch }}
+          path: qla-launcher-win*.zip
           if-no-files-found: error

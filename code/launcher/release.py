@@ -31,8 +31,9 @@ def prepare(source, out, version, serial, key):
             info = {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
             name = "qla-launcher" + suffix
             platforms[target] = {"launcher": dict(info, asset=asset, files={name: info})}
-            if target == "windows-x86_64":
-                files["qla-launcher-win64.zip"] = pack({name: data})
+            if system == "windows":
+                archive_name = "qla-launcher-win64.zip" if arch == "x64" else "qla-launcher-win-arm64.zip"
+                files[archive_name] = pack({name: data})
             if system == "linux":
                 archive = io.BytesIO()
                 with gzip.GzipFile(fileobj=archive, mode="wb", mtime=0) as stream:
