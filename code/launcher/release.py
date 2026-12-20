@@ -1,6 +1,9 @@
 """Prepare the signed launcher feed from reviewed native binaries."""
 import argparse
 import hashlib
+import gzip
+import io
+import tarfile
 import json
 from pathlib import Path
 import re
@@ -30,6 +33,15 @@ def prepare(source, out, version, serial, key):
             platforms[target] = {"launcher": dict(info, asset=asset, files={name: info})}
             if target == "windows-x86_64":
                 files["qla-launcher-win64.zip"] = pack({name: data})
+            if system == "linux":
+                archive = io.BytesIO()
+                with gzip.GzipFile(fileobj=archive, mode="wb", mtime=0) as stream:
+                    with tarfile.open(fileobj=stream, mode="w") as tar:
+                        entry = tarfile.TarInfo(name)
+                        entry.size = len(data)
+                        entry.mode = 0o755
+                        tar.addfile(entry, io.BytesIO(data))
+                files[asset + ".tar.gz"] = archive.getvalue()
     if "windows-x86_64" not in platforms:
         raise ValueError("Missing Windows x64 download")
     manifest = dict(schema=2, product="QLA-Launcher", serial=serial,

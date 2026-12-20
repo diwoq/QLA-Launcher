@@ -2,7 +2,18 @@
 
 [Download for Windows x64](https://github.com/diwoq/QLA-Launcher/releases/latest/download/qla-launcher-win64.zip)
 
-Extract the ZIP and run **qla-launcher.exe**. Select the game folder containing the original game data. The launcher checks signed QLA releases and installs changed components.
+[Linux x64](https://github.com/diwoq/QLA-Launcher/releases/latest/download/qla-launcher-linux-x64.tar.gz) · [Linux ARM64](https://github.com/diwoq/QLA-Launcher/releases/latest/download/qla-launcher-linux-arm64.tar.gz)
+
+On Windows extract the ZIP and run **qla-launcher.exe**. On Linux extract the archive for your CPU and run **./qla-launcher** as your regular user. For x64 use
+
+```sh
+tar -xzf qla-launcher-linux-x64.tar.gz
+./qla-launcher
+```
+
+Linux builds target Ubuntu 24.04 or compatible systems with libcurl, OpenSSL 3 and a graphical desktop.
+
+Select the game folder containing the original game data. The launcher checks signed QLA releases and installs changed components.
 
 ## Build and test
 
