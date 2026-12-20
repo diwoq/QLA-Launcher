@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="80" viewBox="0 0 240 80" role="img" aria-label="QLA Launcher · Windows ARM64">
+  <rect x="4" y="4" width="232" height="72" rx="13" fill="#171b24" stroke="#394253"/>
+  <rect x="18" y="19" width="42" height="42" rx="10" fill="#f3f6fa"/>
+  <g transform="translate(7 2)">
+  <path fill="#0878d1" d="M17 23h14v14H17zm16 0h14v14H33zM17 39h14v14H17zm16 0h14v14H33z"/>
+  </g>
+  <g font-family="Arial, Helvetica, sans-serif">
+    <text x="74" y="36" font-size="18" font-weight="700" fill="#ffffff">Windows</text>
+    <text x="74" y="55" font-size="12" font-weight="600" letter-spacing=".6" fill="#b9c6da">ARM64 · ZIP</text>
+  </g>
+  <path d="M207 30v15m-6-6 6 6 6-6m-15 7v4h18v-4" stroke="#8fd9ff" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
