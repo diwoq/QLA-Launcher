@@ -1,0 +1,44 @@
+"""Verify dependencies before extracting miniz and embedding launcher fonts."""
+import hashlib
+from pathlib import Path
+import sys
+import urllib.request
+import zipfile
+
+deps, out = map(Path, sys.argv[1:])
+deps.mkdir(parents=True, exist_ok=True)
+sources = {
+    "json.hpp": ("https://raw.githubusercontent.com/nlohmann/json/v3.12.0/single_include/nlohmann/json.hpp",
+        "aaf127c04cb31c406e5b04a63f1ae89369fccde6d8fa7cdda1ed4f32dfc5de63"),
+    "miniz.zip": ("https://codeload.github.com/richgel999/miniz/zip/refs/tags/3.0.2",
+        "1b4fac7144a64d8d26c4642c25bd5b237599071eaf7c12fc6eaff294af31e931"),
+    "OFL.txt": ("https://raw.githubusercontent.com/google/fonts/main/ofl/robotomono/OFL.txt",
+        "50ab8dd54680d3473f649c9db86fece88434d097c7834475c1c72d2f8c429215"),
+    "RobotoMono.ttf": ("https://raw.githubusercontent.com/google/fonts/main/ofl/robotomono/RobotoMono%5Bwght%5D.ttf",
+        "66a80e79d17e4c7cabd162e2916578a4cc08fd19eef6e2a643305eae9c567b2b"),
+    "stb_truetype.h": ("https://raw.githubusercontent.com/nothings/stb/master/stb_truetype.h",
+        "428cfe93520f2aed5e413a220b0db5bba5b17e2ebe5a64e4a8efa9eeeb67ec5f"),
+}
+for name, (url, digest) in sources.items():
+    path = deps / name
+    data = path.read_bytes() if path.exists() else urllib.request.urlopen(url, timeout=90).read()
+    if hashlib.sha256(data).hexdigest() != digest:
+        raise ValueError(f"Hash mismatch for {name}")
+    if not path.exists():
+        path.write_bytes(data)
+with zipfile.ZipFile(deps / "miniz.zip") as archive:
+    for name in archive.namelist():
+        if name.endswith((".h", ".c")) and not (deps / name).exists():
+            archive.extract(name, deps)
+(out / "miniz_export.h").write_text("#define MINIZ_EXPORT\n")
+fonts = Path(__file__).resolve().parents[2] / "content/pak01/fonts"
+with (out / "font.h").open("w") as header:
+    for name, var in [(Path(__file__).resolve().with_name("eclipse.png"), "eclipse"),
+                      (Path(__file__).resolve().with_name("header-logo.png"), "headerLogo"),
+                      ("RobotoMono.ttf", "fontData"), ("OFL.txt", "fontLicense"),
+                      (fonts / "Outfit-SemiBold.ttf", "displayData"), (fonts / "Outfit-OFL.txt", "displayLicense")]:
+        data = (deps / name).read_bytes() + b"\0"
+        print(f"static const unsigned char {var}[] = {{", file=header)
+        for i in range(0, len(data), 32):
+            print(",".join(map(str, data[i:i+32])) + ",", file=header)
+        print("};", file=header)

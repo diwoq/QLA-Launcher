@@ -1,0 +1,4 @@
+[submodule "code/SDL3"]
+	path = code/SDL3
+	url = https://github.com/libsdl-org/SDL.git
+	shallow = true

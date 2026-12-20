@@ -1,0 +1,342 @@
+#include "launcher.h"
+#include <SDL3/SDL.h>
+#include <regex>
+#include <sstream>
+#include <iomanip>
+#ifdef _WIN32
+#include <windows.h>
+#include <bcrypt.h>
+#include <winhttp.h>
+#include <shlobj.h>
+#include <shobjidl.h>
+#else
+#include <curl/curl.h>
+#include <openssl/sha.h>
+#include <unistd.h>
+#include <sys/file.h>
+#include <fcntl.h>
+#endif
+
+#ifdef _WIN32
+void clipWindow(SDL_Window* window,int width,int height,int radius) {
+    auto hwnd=static_cast<HWND>(SDL_GetPointerProperty(SDL_GetWindowProperties(window),
+        SDL_PROP_WINDOW_WIN32_HWND_POINTER,nullptr));
+    if(!hwnd) return;
+    auto region=CreateRoundRectRgn(0,0,width+1,height+1,radius*2,radius*2);
+    if(region && !SetWindowRgn(hwnd,region,TRUE)) DeleteObject(region);
+}
+#endif
+
+// Directory junctions on Windows are not necessarily reported as symlinks.
+bool linked(const fs::path& path) {
+#ifdef _WIN32
+    auto attr=GetFileAttributesW(path.c_str());
+    if(attr!=INVALID_FILE_ATTRIBUTES) return (attr&FILE_ATTRIBUTE_REPARSE_POINT)!=0;
+    auto error=GetLastError();
+    return error!=ERROR_FILE_NOT_FOUND && error!=ERROR_PATH_NOT_FOUND;
+#else
+    return fs::is_symlink(path);
+#endif
+}
+
+// A failed attempt must release every lock before Retry in the same process.
+struct InstallLock {
+#ifdef _WIN32
+    HANDLE handle=nullptr;
+    ~InstallLock(){if(handle) CloseHandle(handle);}
+#else
+    vector<int> descriptors;
+    ~InstallLock(){for(int fd:descriptors) close(fd);}
+#endif
+};
+
+std::shared_ptr<void> lockInstall(const fs::path& state) {
+    auto guard=std::make_shared<InstallLock>();
+#ifdef _WIN32
+    guard->handle=CreateMutexW(nullptr,FALSE,L"Local\\QLA-update");
+    require(guard->handle && GetLastError()!=ERROR_ALREADY_EXISTS,"Another QLA update is in progress");
+    auto game=OpenMutexW(SYNCHRONIZE,FALSE,L"Local\\qla-game");
+    if(game) CloseHandle(game);
+    require(!game && GetLastError()==ERROR_FILE_NOT_FOUND,"Close QLA before updating");
+#else
+    auto lock=[&](const fs::path& file,int flags,const char* error){
+        int fd=open(file.c_str(),flags|O_CLOEXEC|O_NOFOLLOW);
+        if(fd<0 && errno==ENOENT && !(flags&O_DIRECTORY)) return;
+        if(fd>=0) guard->descriptors.push_back(fd);
+        require(fd>=0 && flock(fd,LOCK_EX|LOCK_NB)==0,error);
+    };
+    lock(state,O_RDONLY|O_DIRECTORY,"Another QLA update is in progress");
+    if(auto dir=getenv("XDG_RUNTIME_DIR")) lock(fs::path(dir)/"qla-game.lock",O_RDWR,"Close QLA before updating");
+    lock(fs::temp_directory_path()/("qla-game-"+std::to_string(getuid())+".lock"),O_RDWR,"Close QLA before updating");
+#endif
+    return guard;
+}
+
+string installerId() {
+#ifdef _WIN32
+    return std::to_string(GetCurrentProcessId());
+#else
+    return std::to_string(getpid());
+#endif
+}
+
+void waitForInstaller(const string& id) {
+#ifdef _WIN32
+    // Windows keeps the previous image locked as long as its UI is alive.
+    HANDLE process=OpenProcess(SYNCHRONIZE,FALSE,std::stoul(id));
+    if(process) {
+        WaitForSingleObject(process,INFINITE);
+        CloseHandle(process);
+    }
+#endif
+}
+
+string sha(const string& data) {
+    unsigned char hash[32];
+#ifdef _WIN32
+    BCRYPT_ALG_HANDLE alg=nullptr;
+    require(BCryptOpenAlgorithmProvider(&alg,BCRYPT_SHA256_ALGORITHM,nullptr,0)==0,"SHA256");
+    auto status=BCryptHash(alg,nullptr,0,(PUCHAR)data.data(),(ULONG)data.size(),hash,32);
+    BCryptCloseAlgorithmProvider(alg,0);
+    require(status==0,"SHA256");
+#else
+    require(SHA256((const unsigned char*)data.data(),data.size(),hash)!=nullptr,"SHA256");
+#endif
+    std::ostringstream s;
+    for (auto b: hash) s<<std::hex<<std::setw(2)<<std::setfill('0')<<int(b);
+    return s.str();
+}
+
+string download(const string& path,size_t limit,Progress progress) {
+    string body;
+    const int timeout=progress?30000:2000;
+#ifdef _WIN32
+    struct Handle {
+        HINTERNET h;
+        ~Handle(){if(h) WinHttpCloseHandle(h);}
+    };
+    Handle session{WinHttpOpen(L"QLA",WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,nullptr,nullptr,0)};
+    require(session.h && WinHttpSetTimeouts(session.h,timeout,timeout,timeout,timeout),"WinHTTP");
+    Handle host{WinHttpConnect(session.h,L"github.com",443,0)};
+    Handle req{WinHttpOpenRequest(host.h,L"GET",std::wstring(path.begin(),path.end()).c_str(),
+        nullptr,nullptr,nullptr,WINHTTP_FLAG_SECURE)};
+    DWORD code=0,len=sizeof(code);
+    require(req.h && WinHttpSendRequest(req.h,nullptr,0,nullptr,0,0,0) &&
+        WinHttpReceiveResponse(req.h,nullptr) &&
+        WinHttpQueryHeaders(req.h,WINHTTP_QUERY_STATUS_CODE|WINHTTP_QUERY_FLAG_NUMBER,
+            nullptr,&code,&len,nullptr) && code==200,"GitHub HTTP "+std::to_string(code));
+    char buf[65536];
+    DWORD n;
+    for (;;) {
+        require(WinHttpReadData(req.h,buf,sizeof(buf),&n),"Download failed");
+        if (!n) break;
+        require(body.size()+n<=limit,"Unexpected download size");
+        body.append(buf,n);
+        if (progress) progress(n);
+    }
+#else
+    struct Sink {string& body; size_t limit; Progress& progress;} sink{body,limit,progress};
+    auto write=+[](char* p,size_t size,size_t count,void* context)->size_t{
+        auto& dst=*static_cast<Sink*>(context);
+        size_t n=size*count;
+        if(n>dst.limit-dst.body.size()) return 0;
+        try {
+            dst.body.append(p,n);
+            if(dst.progress) dst.progress(n);
+        } catch(...) {return 0;}
+        return n;
+    };
+    CURL* c=curl_easy_init();
+    require(c,"curl");
+    curl_easy_setopt(c,CURLOPT_URL,("https://github.com"+path).c_str());
+    curl_easy_setopt(c,CURLOPT_WRITEFUNCTION,write);
+    curl_easy_setopt(c,CURLOPT_WRITEDATA,&sink);
+    curl_easy_setopt(c,CURLOPT_FAILONERROR,1L);
+    curl_easy_setopt(c,CURLOPT_FOLLOWLOCATION,1L);
+    curl_easy_setopt(c,CURLOPT_REDIR_PROTOCOLS,CURLPROTO_HTTPS);
+    curl_easy_setopt(c,CURLOPT_TIMEOUT_MS,progress?600000L:long(timeout));
+    auto result=curl_easy_perform(c);
+    curl_easy_cleanup(c);
+    require(result==CURLE_OK,curl_easy_strerror(result));
+#endif
+    return body;
+}
+
+string clientVersion(const fs::path& root) {
+#ifdef _WIN32
+    for(auto name:{L"qla.exe",L"qla-vulkan.exe"}) {
+        auto exe=root/name;
+        DWORD unused=0;
+        auto size=GetFileVersionInfoSizeW(exe.c_str(),&unused);
+        if(!size) continue;
+        vector<unsigned char> data(size);
+        if(!GetFileVersionInfoW(exe.c_str(),0,size,data.data())) continue;
+        void* value=nullptr;
+        UINT length=0;
+        if(VerQueryValueW(data.data(),L"\\StringFileInfo\\040904B0\\ProductVersion",
+                          &value,&length) && length>1)
+            return fs::path(static_cast<const wchar_t*>(value)).u8string();
+    }
+#endif
+    return "Unknown";
+}
+
+vector<fs::path> steamPaths(bool q3) {
+    vector<fs::path> roots,libs,candidates,valid;
+#ifdef _WIN32
+    auto read=[](HKEY hive,const std::wstring& key,const wchar_t* name,DWORD view,vector<fs::path>& paths){
+        wchar_t value[32768];
+        DWORD length=sizeof(value);
+        if(!RegGetValueW(hive,key.c_str(),name,RRF_RT_REG_SZ|view,nullptr,value,&length)
+           && fs::path(value).is_absolute()) paths.emplace_back(value);
+    };
+    std::wstring key=L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Steam App ";
+    for(DWORD view:{RRF_SUBKEY_WOW6432KEY,RRF_SUBKEY_WOW6464KEY}) {
+        read(HKEY_LOCAL_MACHINE,key+(q3?L"2200":L"282440"),L"InstallLocation",view,candidates);
+        read(HKEY_LOCAL_MACHINE,L"Software\\Valve\\Steam",L"InstallPath",view,roots);
+    }
+    for(auto name:{L"SteamPath",L"InstallPath"})
+        read(HKEY_CURRENT_USER,L"Software\\Valve\\Steam",name,0,roots);
+    for(auto var:{L"ProgramFiles(x86)",L"ProgramFiles"}) if(auto pf=_wgetenv(var)) {
+        roots.push_back(fs::path(pf)/"Steam");
+        if(q3) candidates.push_back(fs::path(pf)/"Quake III Arena");
+    }
+    if(q3) {
+        if(auto app=_wgetenv(L"APPDATA")) candidates.push_back(fs::path(app)/"Quake3");
+        if(auto drive=_wgetenv(L"SystemDrive")) candidates.push_back(fs::path(drive)/L"\\Quake3");
+    }
+#else
+    if(q3) {
+        if(auto home=getenv("HOME")) candidates.push_back(fs::path(home)/".q3a");
+        for(auto path:{"/usr/share/games/quake3","/usr/local/games/quake3","/opt/quake3"})
+            candidates.emplace_back(path);
+    }
+    if(auto home=getenv("HOME"))
+        for(auto path:{".steam/steam",".local/share/Steam",".var/app/com.valvesoftware.Steam/.local/share/Steam"})
+            roots.push_back(fs::path(home)/path);
+#endif
+    auto values=[](const fs::path& file,string key){
+        vector<fs::path> paths;
+        std::ifstream input(file);
+        std::regex pattern("\""+key+"\"\\s+\"([^\"]+)\"",std::regex::icase);
+        for(string line;std::getline(input,line);) {
+            std::smatch match;
+            if(std::regex_search(line,match,pattern))
+                paths.push_back(fs::u8path(std::regex_replace(match[1].str(),std::regex("\\\\\\\\"),"\\")));
+        }
+        return paths;
+    };
+    for(auto& root:roots) {
+        libs.push_back(root);
+        for(auto file:{"steamapps/libraryfolders.vdf","config/libraryfolders.vdf"})
+            for(auto& lib:values(root/file,"path")) if(lib.is_absolute()) libs.push_back(lib);
+    }
+    for(auto& lib:libs) for(auto folder:{"steamapps","SteamApps"}) {
+        auto apps=lib/folder;
+        std::error_code error;
+        if(!fs::is_directory(apps,error)) continue;
+        for(auto& name:values(apps/(q3?"appmanifest_2200.acf":"appmanifest_282440.acf"),"installdir"))
+            if(name==name.filename() && name!=".." && name!=".") candidates.push_back(apps/"common"/name);
+        candidates.push_back(apps/"common"/(q3?"Quake 3 Arena":"Quake Live"));
+    }
+    for(auto& dir:candidates) {
+        std::error_code ec;
+        if(q3 ? !fs::is_directory(dir/"baseq3",ec) : !fs::is_regular_file(dir/"baseq3/pak00.pk3",ec)) continue;
+        auto real=fs::canonical(dir,ec);
+        if(!ec && std::none_of(valid.begin(),valid.end(),[&](const fs::path& path) {
+            std::error_code ignored;
+            return fs::equivalent(path,real,ignored);
+        })) valid.push_back(real);
+    }
+    return valid;
+}
+
+#ifdef _WIN32
+void windowsShortcut(const fs::path& exe,const fs::path& desktop) {
+    struct Apartment {
+        HRESULT hr=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
+        ~Apartment(){if(SUCCEEDED(hr)) CoUninitialize();}
+    } apartment;
+    struct Link {
+        IShellLinkW* shell=nullptr;
+        IPersistFile* file=nullptr;
+        ~Link(){if(file) file->Release(); if(shell) shell->Release();}
+    };
+    auto check=[](HRESULT hr,const string& step){
+        if(FAILED(hr)) throw std::runtime_error(step+": "+std::system_category().message(hr));
+    };
+    fs::path available;
+    for(int i=0;i<100;i++) {
+        auto path=desktop/(i==0?"QLA.lnk":i==1?"QLA Launcher.lnk":
+            "QLA Launcher ("+std::to_string(i)+").lnk");
+        if(fs::is_symlink(path)) continue;
+        if(!fs::exists(path)) {
+            if(available.empty()) available=path;
+            if(i>=1) break;
+            continue;
+        }
+        // Keep custom client shortcuts, including ones with renderer arguments.
+        Link existing;
+        check(CoCreateInstance(CLSID_ShellLink,nullptr,CLSCTX_INPROC_SERVER,
+            IID_PPV_ARGS(&existing.shell)),"Open shortcut");
+        check(existing.shell->QueryInterface(IID_PPV_ARGS(&existing.file)),"Read shortcut");
+        wchar_t current[32768]={};
+        std::error_code ec;
+        if(SUCCEEDED(existing.file->Load(path.c_str(),STGM_READ)) &&
+           SUCCEEDED(existing.shell->GetPath(current,32768,nullptr,SLGP_RAWPATH)) &&
+           fs::equivalent(exe,current,ec)) return;
+    }
+    require(!available.empty(),"No free desktop shortcut name");
+    Link link;
+    check(CoCreateInstance(CLSID_ShellLink,nullptr,CLSCTX_INPROC_SERVER,
+        IID_PPV_ARGS(&link.shell)),"Create shortcut");
+    check(link.shell->QueryInterface(IID_PPV_ARGS(&link.file)),"Prepare shortcut");
+    check(link.shell->SetPath(exe.c_str()),"Set launcher path");
+    check(link.shell->SetWorkingDirectory(exe.parent_path().c_str()),"Set game folder");
+    check(link.shell->SetIconLocation(exe.c_str(),0),"Set QLA icon");
+    check(link.file->Save(available.c_str(),TRUE),"Save "+available.u8string());
+}
+#endif
+
+void shortcut(const fs::path& root) {
+    auto exe=root/launcher;
+#ifdef _WIN32
+    PWSTR desktop=nullptr;
+    require(SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Desktop,0,nullptr,&desktop)),"Desktop unavailable");
+    fs::path folder(desktop);
+    CoTaskMemFree(desktop);
+    windowsShortcut(exe,folder);
+#else
+    auto desktop=SDL_GetUserFolder(SDL_FOLDER_DESKTOP);
+    require(desktop,"Desktop unavailable");
+    auto file=fs::path(desktop)/"QLA.desktop";
+    require(!fs::exists(file) && !fs::is_symlink(file),"QLA.desktop already exists");
+    require(exe.string().find_first_of("\r\n\"\\$%"+string(1,char(96)))==string::npos,"Unsupported desktop path");
+    writeFile(file,"[Desktop Entry]\nType=Application\nName=QLA\nExec=\""+exe.string()+"\"\nTerminal=false\n");
+    fs::permissions(file,fs::perms::owner_exec,fs::perm_options::add);
+#endif
+}
+
+void launch(const fs::path& exe,const vector<string>& args) {
+    require(safeClient(exe),"Cannot start a missing or linked executable");
+    fs::current_path(exe.parent_path());
+    SDL_SetEnvironmentVariable(SDL_GetEnvironment(),"QLA_LAUNCHER","1",true);
+    string name=exe.u8string();
+    vector<const char*> argv{name.c_str()};
+    for(auto& a:args) argv.push_back(a.c_str());
+    argv.push_back(nullptr);
+    auto props=SDL_CreateProperties();
+    SDL_SetPointerProperty(props,SDL_PROP_PROCESS_CREATE_ARGS_POINTER,argv.data());
+    SDL_SetBooleanProperty(props,SDL_PROP_PROCESS_CREATE_BACKGROUND_BOOLEAN,true);
+#ifdef _WIN32
+    DWORD mode=GetThreadErrorMode();
+    SetThreadErrorMode(mode|SEM_FAILCRITICALERRORS|SEM_NOOPENFILEERRORBOX,nullptr);
+#endif
+    auto child=SDL_CreateProcessWithProperties(props);
+#ifdef _WIN32
+    SetThreadErrorMode(mode,nullptr);
+#endif
+    SDL_DestroyProperties(props);
+    require(child,SDL_GetError());
+    SDL_DestroyProcess(child);
+}
