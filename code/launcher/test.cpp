@@ -241,7 +241,7 @@ int main(int argc,char** argv) {
             auto update=home([&]{
                 if(++frames==3) {
                     snapshot("launcher.png");
-                    press(640,324);
+                    press(530,324);
                 }
                 return Status{"Update available",updateSummary(parts),false,true,"0.0.1-alpha-5","0.0.1-alpha-6",20971520};
             },true,opts);
@@ -249,7 +249,7 @@ int main(int argc,char** argv) {
             int errorFrames=0;
             auto retry=home([&]{
                 require(windowID()==initial,"Reopened window on update error");
-                if(++errorFrames==3) {snapshot("error.png");press(640,324);}
+                if(++errorFrames==3) {snapshot("error.png");press(530,324);}
                 return Status{"Update failed","Download failed. Check your connection and try again.",true};
             },true,opts);
             require(retry==Action::Retry,"Inline error retry");
