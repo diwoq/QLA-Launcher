@@ -1,0 +1,16 @@
+# QLA Launcher changelog
+
+## Local build (2026-12-23)
+
+The launcher is now a server browser for Quake Live and Quake III Arena.
+
+- After installation, Home shows pinned servers and the last match.
+- Servers lists public games. Search, filters, favorites and history stay in the same window.
+- Open a server to see the map, players and ping, then connect.
+- First launch installs the launcher into the game folder, downloads QLA when needed, and can import Quake III Arena packs.
+- Game and launcher updates download in the browser. Starting the game stays a separate step.
+- Settings cover the theme, activity alerts, hidden servers and whether the game starts through the launcher.
+
+## 1.0.0 (2026-12-20)
+
+- First public launcher release.

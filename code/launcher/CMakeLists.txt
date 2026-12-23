@@ -34,8 +34,16 @@ add_library(launcher-core STATIC platform.cpp directory.cpp server_model.cpp ser
     "${m}/miniz.c" "${m}/miniz_tinfl.c" "${m}/miniz_tdef.c" "${m}/miniz_zip.c")
 # Launcher builds can change independently of the game version.
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-    main.cpp ui.cpp launcher.h platform.cpp directory.cpp server_model.cpp server_model.h packs.cpp servers.cpp servers.h prepare.py eclipse.png header-logo.png ../sdl/sdl_icon.h
-    ../../content/pak01/fonts/Outfit-SemiBold.ttf ../../content/pak01/fonts/Outfit-OFL.txt)
+    ql-icon.png q3-icon.png qla-mark.png
+    main.cpp ui.cpp browser_ui.inl launcher.h platform.cpp directory.cpp server_model.cpp server_model.h packs.cpp servers.cpp servers.h prepare.py eclipse.png header-logo.png qla-mark.png ../sdl/sdl_icon.h
+    ../../content/pak01/fonts/Outfit-SemiBold.ttf ../../content/pak01/fonts/Outfit-OFL.txt
+    ../../CHANGELOG.md)
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/../../CHANGELOG.md" launcher_changelog)
+string(REPLACE "\\" "\\\\" launcher_changelog "${launcher_changelog}")
+string(REPLACE "\"" "\\\"" launcher_changelog "${launcher_changelog}")
+string(REPLACE "\n" "\\n\"\n\"" launcher_changelog "${launcher_changelog}")
+file(WRITE "${CMAKE_BINARY_DIR}/launcher_changelog.h"
+    "#pragma once\ninline constexpr const char launcherChangelog[] =\n\"${launcher_changelog}\";\n")
 string(TIMESTAMP launcher_build "%Y%m%d%H%M%S" UTC)
 add_executable(qla-launcher WIN32 main.cpp)
 target_link_libraries(qla-launcher PRIVATE launcher-core)
@@ -55,7 +63,7 @@ if(WIN32)
     target_sources(qla-launcher PRIVATE launcher.rc)
     target_include_directories(qla-launcher PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../misc")
     set_property(SOURCE launcher.rc APPEND PROPERTY OBJECT_DEPENDS
-        "${CMAKE_CURRENT_SOURCE_DIR}/../../misc/qla.ico")
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../misc/launcher.ico")
     target_compile_options(launcher-core PUBLIC "$<$<COMPILE_LANGUAGE:C,CXX>:/utf-8>")
     target_link_libraries(launcher-core PUBLIC bcrypt winhttp shell32 ole32 uuid version)
 else()

@@ -22,6 +22,10 @@ void clipWindow(SDL_Window* window,int width,int height,int radius) {
     auto hwnd=static_cast<HWND>(SDL_GetPointerProperty(SDL_GetWindowProperties(window),
         SDL_PROP_WINDOW_WIN32_HWND_POINTER,nullptr));
     if(!hwnd) return;
+    if(radius<=0) {
+        SetWindowRgn(hwnd,nullptr,TRUE);
+        return;
+    }
     auto region=CreateRoundRectRgn(0,0,width+1,height+1,radius*2,radius*2);
     if(region && !SetWindowRgn(hwnd,region,TRUE)) DeleteObject(region);
 }
@@ -325,6 +329,39 @@ void shortcut(const fs::path& root) {
 #endif
 }
 
+#ifdef _WIN32
+static DWORD launchedPid=0;
+static HWND clientWindow=nullptr;
+static BOOL CALLBACK findClientWindow(HWND hwnd,LPARAM) {
+    DWORD pid=0;
+    GetWindowThreadProcessId(hwnd,&pid);
+    if(pid!=launchedPid || !IsWindowVisible(hwnd) || GetWindow(hwnd,GW_OWNER)) return TRUE;
+    clientWindow=hwnd;
+    return FALSE;
+}
+static void raiseClientWindow() {
+    if(!launchedPid) return;
+    AllowSetForegroundWindow(launchedPid);
+    for(int i=0;i<200 && !clientWindow;++i) {
+        EnumWindows(findClientWindow,0);
+        if(!clientWindow) Sleep(50);
+    }
+    if(!clientWindow) return;
+    ShowWindow(clientWindow,SW_RESTORE);
+    BringWindowToTop(clientWindow);
+    SetForegroundWindow(clientWindow);
+    auto foreground=GetForegroundWindow();
+    if(foreground!=clientWindow) {
+        auto current=GetCurrentThreadId();
+        auto other=GetWindowThreadProcessId(foreground,nullptr);
+        AttachThreadInput(current,other,TRUE);
+        SetForegroundWindow(clientWindow);
+        AttachThreadInput(current,other,FALSE);
+    }
+    clientWindow=nullptr;
+}
+#endif
+
 void launch(const fs::path& exe,const vector<string>& args) {
     require(safeClient(exe),"Cannot start a missing or linked executable");
     fs::current_path(exe.parent_path());
@@ -346,5 +383,17 @@ void launch(const fs::path& exe,const vector<string>& args) {
 #endif
     SDL_DestroyProperties(props);
     require(child,SDL_GetError());
+#ifdef _WIN32
+    launchedPid=DWORD(SDL_GetNumberProperty(SDL_GetProcessProperties(child),SDL_PROP_PROCESS_PID_NUMBER,0));
+    if(launchedPid) AllowSetForegroundWindow(launchedPid);
+#endif
     SDL_DestroyProcess(child);
+}
+
+void focusClient(const fs::path&) {
+#ifdef _WIN32
+    raiseClientWindow();
+#else
+    (void)0;
+#endif
 }

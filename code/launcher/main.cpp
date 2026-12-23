@@ -1,4 +1,5 @@
 #include "launcher.h"
+#include "servers.h"
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
 #include <json.hpp>
@@ -301,13 +302,41 @@ void loadSettings(Options& opts) {
     auto saved=readConfig(opts.root);
     if(saved["vulkan"].is_boolean()) opts.vulkan=saved["vulkan"].get<bool>();
     if(saved["auto"].is_boolean()) opts.automatic=saved["auto"].get<bool>();
+    if(saved["viaLauncher"].is_boolean()) opts.viaLauncher=saved["viaLauncher"].get<bool>();
 }
 
 void saveSettings(const Options& opts) {
     auto saved=readConfig(opts.root);
     saved["vulkan"]=opts.vulkan;
     saved["auto"]=opts.automatic;
+    saved["viaLauncher"]=opts.viaLauncher;
     writeConfig(opts.root,saved);
+}
+
+// Keep launches distinct from confirmed joins. The client does not acknowledge joins yet.
+void recordServerLaunch(const fs::path& root,const servers::Snapshot& server) {
+    auto data=readConfig(root);
+    auto& history=data["serverLaunches"];
+    if(!history.is_array()) history=Json::array();
+    auto address=server.query.ip+":"+std::to_string(server.query.port);
+    Json entry={{"query",address},{"address",servers::connectArguments(server).back()},
+        {"game",server.game==servers::Game::QL?"ql":"q3a"},
+        {"time",std::chrono::system_clock::to_time_t(std::chrono::system_clock::now())}};
+    history.push_back(entry);
+    while(history.size()>100) history.erase(history.begin());
+    writeConfig(root,data);
+}
+
+servers::Endpoint requestedServer(const fs::path& root,const vector<string>& args) {
+    if(args.front()=="--connect") {
+        require(args.size()==2,"Expected --connect IPv4:port");
+        return servers::parseEndpoint(args[1]);
+    }
+    require(args.size()==1,"Expected --reconnect");
+    auto data=readConfig(root);
+    auto& history=data["serverLaunches"];
+    require(history.is_array() && !history.empty(),"No previous server launch");
+    return servers::parseEndpoint(history.back().at("query").get<string>());
 }
 
 bool q3aSkipped(const fs::path& root) {
@@ -473,6 +502,7 @@ int main(int argc,char** argv) {
             }
         }
         bool existing=hasClient(opts.root);
+        bool packsOffered=false;
         vector<string> args;
         string renderer;
         int first=resumed?3:1;
@@ -481,17 +511,31 @@ int main(int argc,char** argv) {
             first+=2;
         }
         for(int i=first;i<argc;i++) args.push_back(argv[i]);
+        auto play=[&]{
+            if(!renderer.empty()) opts.vulkan=renderer=="vulkan";
+            auto client=opts.root/((opts.vulkan?"qla-vulkan"s:"qla"s)+suffix);
+            if(!safeClient(client)) client=opts.root/((opts.vulkan?"qla"s:"qla-vulkan"s)+suffix);
+            if(!args.empty() && (args.front()=="--connect" || args.front()=="--reconnect")) {
+                auto server=opts.launchServer?*opts.launchServer:
+                    servers::identify(requestedServer(opts.root,args),std::chrono::milliseconds(1500));
+                opts.launchServer.reset();
+                launch(client,servers::connectArguments(server));
+                try { recordServerLaunch(opts.root,server); }
+                catch(const std::exception& e){ SDL_Log("Could not save server history: %s",e.what()); }
+            } else launch(client,args);
+            focusClient(client);
+        };
+        std::function<bool(Progress)> installUpdate;
+        std::function<void()> restartCheck;
+        auto home=[&](const std::function<Status()>& poll,bool playable,Options& options){
+            if(!playable || !args.empty()) return ::home(poll,playable,options,play);
+            return browserHome(poll,false,options,args,play,installUpdate,restartCheck);
+        };
         if(configured && !linked(opts.root/configName)) {
             try {loadSettings(opts);}
             catch(const std::exception&) {opts.automatic=false;}
             if(!fs::is_regular_file(opts.root/"baseq3/pak00.pk3")) opts.automatic=false;
         }
-        auto play=[&]{
-            if(!renderer.empty()) opts.vulkan=renderer=="vulkan";
-            auto client=opts.root/((opts.vulkan?"qla-vulkan"s:"qla"s)+suffix);
-            if(!safeClient(client)) client=opts.root/((opts.vulkan?"qla"s:"qla-vulkan"s)+suffix);
-            launch(client,args);
-        };
         auto index=opts.root/configName;
         require(!linked(index) && !linked(opts.root/"baseq3"),"Unexpected link");
         Json manifest,local;
@@ -506,7 +550,7 @@ int main(int argc,char** argv) {
         Status status;
         auto ready=[&](const string& version,bool first) {
             Status done{first?"Installed":"Update installed","Ready to play",false,false,version,version};
-            if(home([&]{return done;},true,opts)==Action::Play) play();
+            home([&]{return done;},true,opts);
         };
         if(resumed) {
             if(!existing || !resumeUpdate(dir,argv[2])) return 1;
@@ -515,9 +559,35 @@ int main(int argc,char** argv) {
         }
         string launcherPath;
         bool installedFresh=false;
-        for(;;) {
+        std::future<Status> job;
+        installUpdate=[&](Progress progress){
+            string path=base+"download/v"+manifest["version"].get<string>()+"/";
+            return install(manifest,plan,opts.root,self,[&](string name,size_t size,Progress p){
+                if(offline) {
+                    auto bytes=readFile(dir/name,size);
+                    p(bytes.size());
+                    return bytes;
+                }
+                if(!launcherPath.empty() && name==manifest.at("platforms").at(target).at("launcher").at("asset"))
+                    return download(launcherPath+name,size,p);
+                return download(path+name,size,p);
+            },progress,original);
+        };
+        restartCheck=[&]{
+            if(job.valid()) {
+                try { status=job.get(); } catch(const std::exception&) {}
+            }
+            if(existing) {
+                installed=clientVersion(opts.root);
+                if(fs::is_regular_file(index)) {
+                    try {
+                        auto record=Json::parse(readFile(index,metadataLimit));
+                        installed=record.value("version",installed);
+                    } catch(const std::exception&) {}
+                }
+            }
             status=Status{};
-            auto job=std::async(std::launch::async,[&]()->Status{
+            job=std::async(std::launch::async,[&]()->Status{
                 string raw,sig;
                 try {
                     raw=offline?readFile(dir/"manifest.json",metadataLimit):download(base+"latest/download/manifest.json",1024*1024,{});
@@ -557,6 +627,22 @@ int main(int argc,char** argv) {
                     return {"Update check failed",error.what(),true};
                 }
             });
+        };
+        auto offerPacks=[&]{
+            if(packsOffered || !hasClient(opts.root)) return true;
+            packsOffered=true;
+            if(hasStockPacks(opts.root) || q3aSkipped(opts.root)) return true;
+            try {
+                auto result=importOffer(opts.root);
+                if(result==ImportResult::Closed) return false;
+                if(result==ImportResult::Skipped) markQ3aSkipped(opts.root);
+            } catch(const std::exception& e) { notify(e.what()); }
+            return true;
+        };
+        for(;;) {
+            existing=hasClient(opts.root);
+            if(existing && !offerPacks()) return 0;
+            restartCheck();
             auto action=home([&]{
                 if(job.valid() && job.wait_for(std::chrono::milliseconds(0))==std::future_status::ready) {
                     status=job.get();
@@ -571,6 +657,7 @@ int main(int argc,char** argv) {
                 auto record=local;
                 record["auto"]=opts.automatic;
                 record["vulkan"]=opts.vulkan;
+                record["viaLauncher"]=opts.viaLauncher;
                 record["serial"]=manifest.at("serial");
                 record["version"]=manifest.at("version");
                 record["files"]=Json::object();
@@ -579,7 +666,7 @@ int main(int argc,char** argv) {
                 try {writeConfig(opts.root,record);} catch(const std::exception&) {}
             }
             if(action==Action::Quit) return 0;
-            if(action==Action::Play) {play();return 0;}
+            if(action==Action::Play) return 0;
             if(action!=Action::Update) continue;
             installedFresh=status.fresh;
             string path=base+"download/v"+manifest["version"].get<string>()+"/";
@@ -604,24 +691,30 @@ int main(int argc,char** argv) {
                 failure=e.what();
             }
             if(complete) {
-                if(installedFresh && !q3aSkipped(opts.root)) {
+                existing=hasClient(opts.root);
+                require(existing,"Client not installed");
+                if(fs::is_regular_file(index)) {
                     try {
-                        auto result=importOffer(opts.root);
-                        if(result==ImportResult::Closed) return 0;
-                        if(result==ImportResult::Skipped) markQ3aSkipped(opts.root);
-                    } catch(const std::exception& e) { notify(e.what()); }
+                        auto record=Json::parse(readFile(index,metadataLimit));
+                        installed=record.value("version",clientVersion(opts.root));
+                    } catch(const std::exception&) { installed=clientVersion(opts.root); }
+                } else installed=clientVersion(opts.root);
+                if(!configured) saveOptions(opts);
+                configured=true;
+                packsOffered=false;
+                auto dest=opts.root/launcher;
+                if(safeClient(dest) && !fs::equivalent(self,dest)) {
+                    launch(dest,original);
+                    return 0;
                 }
-                break;
+                continue;
             }
             auto retry=home([&]{return Status{failure.empty()?"Update cancelled":installedFresh?"Installation failed":"Update failed",
                 failure.empty()?"No files were changed":failure,true,false,
                 installed,status.available};},existing,opts);
-            if(retry==Action::Play) play();
+            if(retry==Action::Play) return 0;
             if(retry!=Action::Retry) return 0;
         }
-        if(!configured) saveOptions(opts);
-        ready(status.available,installedFresh);
-        return 0;
     } catch(const std::exception& e) {
         if(!probe) {
             try {notify(e.what());} catch(...) {SDL_Log("Launcher: %s",e.what());}

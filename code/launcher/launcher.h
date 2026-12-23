@@ -1,4 +1,5 @@
 #pragma once
+#include "servers.h"
 #include <filesystem>
 #include <memory>
 #include <functional>
@@ -9,6 +10,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdlib>
+#include <optional>
 
 namespace fs = std::filesystem;
 using namespace std::string_literals;
@@ -66,9 +68,11 @@ void copyPacks(const PackPlan& plan,Progress progress);
 string clientVersion(const fs::path&);
 void shortcut(const fs::path&);
 void launch(const fs::path&, const vector<string>&);
+void focusClient(const fs::path&);
 struct Options {
     fs::path root;
-    bool vulkan=false, desktop=true, automatic=false;
+    bool vulkan=true, desktop=true, automatic=false, viaLauncher=true;
+    std::optional<servers::Snapshot> launchServer;
 };
 void saveSettings(const Options&);
 void loadSettings(Options&);
@@ -87,7 +91,12 @@ struct Status {
         return s;
     }
 };
-Action home(const std::function<Status()>& poll,bool playable,Options&);
+Action home(const std::function<Status()>& poll,bool playable,Options&,
+            const std::function<void()>& start={});
+Action browserHome(const std::function<Status()>&,bool,Options&,vector<string>&,
+                   const std::function<void()>& start={},
+                   const std::function<bool(Progress)>& install={},
+                   const std::function<void()>& recheck={});
 inline bool safeClient(const fs::path& file) {
     return fs::is_regular_file(file) && !linked(file);
 }

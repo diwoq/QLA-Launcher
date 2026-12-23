@@ -9,6 +9,8 @@ import tarfile
 deps, out = map(Path, sys.argv[1:])
 deps.mkdir(parents=True, exist_ok=True)
 sources = {
+    "stb_image.h": ("https://raw.githubusercontent.com/nothings/stb/f0569113c93ad095470c54bf34a17b36646bbbb5/stb_image.h",
+        "594c2fe35d49488b4382dbfaec8f98366defca819d916ac95becf3e75f4200b3"),
     "bzip2.tar.gz": ("https://sourceware.org/pub/bzip2/bzip2-1.0.8.tar.gz",
         "ab5a03176ee106d3f0fa90e381da478ddae405918153cca248e682cd0c4a2269"),
     "json.hpp": ("https://raw.githubusercontent.com/nlohmann/json/v3.12.0/single_include/nlohmann/json.hpp",
@@ -45,7 +47,10 @@ with zipfile.ZipFile(deps / "miniz.zip") as archive:
 fonts = Path(__file__).resolve().parents[2] / "content/pak01/fonts"
 with (out / "font.h").open("w") as header:
     for name, var in [(Path(__file__).resolve().with_name("eclipse.png"), "eclipse"),
+                      (Path(__file__).resolve().with_name("ql-icon.png"), "qlIcon"),
+                      (Path(__file__).resolve().with_name("q3-icon.png"), "q3Icon"),
                       (Path(__file__).resolve().with_name("header-logo.png"), "headerLogo"),
+                      (Path(__file__).resolve().with_name("qla-mark.png"), "qlaMark"),
                       ("RobotoMono.ttf", "fontData"), ("OFL.txt", "fontLicense"),
                       (fonts / "Outfit-SemiBold.ttf", "displayData"), (fonts / "Outfit-OFL.txt", "displayLicense")]:
         data = (deps / name).read_bytes() + b"\0"

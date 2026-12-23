@@ -1,6 +1,7 @@
 #define QLA_TEST
 #define SDL_MAIN_HANDLED
 #include "main.cpp"
+#include "server_model.h"
 #include <iostream>
 
 static void snapshot(const char* name) {
@@ -20,6 +21,117 @@ static void snapshot(const char* name) {
 
 int main(int argc,char** argv) {
     try {
+        if(argc==3 && string(argv[1])=="--browser-preview"){
+            Options opts;
+            opts.root=fs::u8path(argv[2]);
+            vector<string> args;
+            browserHome([]{return Status{"Up to date","Ready"};},true,opts,args);
+            return 0;
+        }
+        if(argc==3 && string(argv[1])=="--server-history") {
+            auto root=fs::u8path(argv[2]);
+            servers::Snapshot s{};
+            s.query=requestedServer(root,{"--connect","127.0.0.1:27961"});
+            s.game=servers::Game::QL;
+            s.protocol=91;
+            s.gamePort=27960;
+            recordServerLaunch(root,s);
+            auto endpoint=requestedServer(root,{"--reconnect"});
+            require(endpoint.port==27961 && endpoint.ip=="127.0.0.1","Wrong query port");
+            require(servers::connectArguments(s)==vector<string>{"+connect","127.0.0.1:27960"},
+                    "Wrong launch arguments");
+            auto prefs=servers::Preferences::load(root);
+            auto id=servers::key({s.game,s.query});
+            prefs.pinned={id,"q3a/127.0.0.1:27960"};
+            prefs.favorites.insert(id);
+            prefs.aliases[id]="My Arena";
+            prefs.homeAnchor=id;
+            prefs.homeOffset=36;
+            prefs.filter.ignoreBots=true;
+            prefs.thresholds[id]=3;
+            prefs.search="arena";
+            prefs.ignoredNames.insert("Free");
+            prefs.ignoredIPs.insert("192.0.2.1");
+            prefs.ignoredAddresses.insert("q3a/192.0.2.2:27960");
+            prefs.save(root);
+            auto rules=servers::Preferences::load(root);
+            auto sample=s;
+            sample.name="  ^1FREE ";
+            require(rules.ignored(sample),"Ignore cleaned name");
+            sample.name="Free Arena";
+            require(!rules.ignored(sample),"Exact name only");
+            sample.query.ip="192.0.2.1";
+            require(rules.ignored(sample),"Ignore all ports");
+            sample.game=servers::Game::Q3A;
+            sample.query={"192.0.2.2",27960};
+            require(rules.ignored(sample),"Ignore single endpoint");
+            sample.query.port++;
+            require(!rules.ignored(sample),"Keep sibling port");
+            auto copy=servers::Preferences::load(root);
+            require(copy.encode()==prefs.encode() && copy.matches(s) && copy.threshold(s)==3,
+                    "Server preferences round trip");
+            require(copy.showLastPlayed,"Default last played card");
+            require(copy.theme==2,"Default graphite theme");
+            prefs.showLastPlayed=false;
+            prefs.theme=1;
+            prefs.save(root);
+            require(!servers::Preferences::load(root).showLastPlayed,"Saved last played card");
+            require(servers::Preferences::load(root).theme==1,"Saved coal theme");
+            prefs.theme=3;
+            prefs.save(root);
+            require(servers::Preferences::load(root).theme==3,"Saved soft paper theme");
+            prefs.showLastPlayed=true;
+            prefs.theme=2;
+            copy.pinned.clear();
+            copy.save(root);
+            auto changed=servers::Preferences::load(root);
+            require(changed.homeOffset==0 && changed.favorites.count(id),"Independent favorites");
+            s.name="^1Red ^7Team";
+            changed.search="red team";
+            require(changed.matches(s),"Color code search");
+            require(servers::plainName("^1Red")=="Red","Strip digit colors");
+            require(servers::plainName("^^44Q3MSK FREEZE")=="Q3MSK FREEZE","Strip doubled caret colors");
+            require(servers::plainName("^xff0000Nick")=="Nick","Strip hex colors");
+            require(servers::plainName("^X00FF00^nNick")=="Nick","Strip hex colors and reset");
+            require(servers::plainName("^BBlink^NName")=="BlinkName","Strip OSP control codes");
+            changed.search="nick";
+            s.name="^xff0000Nick";
+            require(changed.matches(s),"Hex color search");
+            changed.modes={"3","4"};
+            s.mode="3";
+            require(changed.matches(s),"Multi mode filter");
+            s.mode="0";
+            require(!changed.matches(s),"Reject other modes");
+            changed.modes.clear();
+            changed.mods={"baseq3","osp"};
+            s.mod="osp";
+            require(changed.matches(s),"Multi mod filter");
+            s.mod="cpma";
+            require(!changed.matches(s),"Reject other mods");
+            changed.mods.clear();
+            changed.search="127.0.0.1:27960";
+            s.name="^1Red ^7Team";
+            require(changed.matches(s),"Game port search");
+            auto legacy=servers::Preferences::decode(changed.encode());
+            require(legacy.modes.empty() && legacy.mods.empty(),"Empty filter sets");
+            auto old=nlohmann::json::parse(changed.encode());
+            old["mode"]="3";
+            old["mod"]="osp";
+            auto migrated=servers::Preferences::decode(old.dump());
+            require(migrated.modes==std::set<string>{"3"} && migrated.mods==std::set<string>{"osp"},
+                    "Legacy single filter");
+            servers::ServerModel model;
+            model.discoverPublic([](servers::Game g)->servers::Directory {
+                if(g==servers::Game::QL) throw std::runtime_error("offline");
+                return {{},{"empty"}};
+            });
+            for(int i=0;model.discovering() && i<200;i++) {
+                model.poll();
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+            require(!model.discovering() && model.warnings.size()==2,"Async directory failures");
+            return 0;
+        }
         if(argc>=4 && string(argv[1])=="--probe-update") {
             if(readFile(fs::u8path(argv[0])).back()=='!') return 2;
             auto root=fs::canonical(fs::u8path(argv[0])).parent_path();
@@ -46,11 +158,11 @@ int main(int argc,char** argv) {
                 for(int i=0;i<100 && !SDL_WasInit(SDL_INIT_VIDEO);i++) SDL_Delay(20);
                 SDL_Delay(650);
                 SDL_RunOnMainThread([](void*){snapshot("setup.png");},nullptr,true);
-                press(196,152);
+                press(360,244);
                 SDL_Delay(75);
-                press(263,152);
+                press(430,244);
                 SDL_Delay(75);
-                press(475,152);
+                press(530,324);
                 SDL_Delay(100);
                 SDL_Event quit{};
                 quit.type=SDL_EVENT_QUIT;
@@ -67,16 +179,16 @@ int main(int argc,char** argv) {
                 auto windows=SDL_GetWindows(&count);
                 int width=0,height=0;
                 if(count==1) SDL_GetWindowSize(windows[0],&width,&height);
-                require(width==660 && height==190,"Fixed size across screens");
+                require(width==720 && height==360,"Fixed size across screens");
                 auto id=count==1?SDL_GetWindowID(windows[0]):0;
                 SDL_free(windows);
                 require(id!=0,"Expected one visible launcher window");
                 return id;
             };
             auto initial=windowID();
-            press(475,152);
+            press(530,324);
             require(!confirmUpgrade(opts.root/launcher,"",QLA_LAUNCHER_BUILD),"Cancel launcher update");
-            press(580,152);
+            press(640,324);
             require(confirmUpgrade(opts.root/launcher,"20250101000000",QLA_LAUNCHER_BUILD),"Accept launcher update");
             auto testDir=fs::temp_directory_path()/("qla-forward-"+std::to_string(SDL_GetPerformanceCounter()));
             fs::create_directories(testDir/"baseq3");
@@ -129,7 +241,7 @@ int main(int argc,char** argv) {
             auto update=home([&]{
                 if(++frames==3) {
                     snapshot("launcher.png");
-                    press(475,152);
+                    press(640,324);
                 }
                 return Status{"Update available",updateSummary(parts),false,true,"0.0.1-alpha-5","0.0.1-alpha-6",20971520};
             },true,opts);
@@ -137,7 +249,7 @@ int main(int argc,char** argv) {
             int errorFrames=0;
             auto retry=home([&]{
                 require(windowID()==initial,"Reopened window on update error");
-                if(++errorFrames==3) {snapshot("error.png");press(475,152);}
+                if(++errorFrames==3) {snapshot("error.png");press(640,324);}
                 return Status{"Update failed","Download failed. Check your connection and try again.",true};
             },true,opts);
             require(retry==Action::Retry,"Inline error retry");
@@ -153,8 +265,8 @@ int main(int argc,char** argv) {
                 SDL_Event click{};
                 click.type=SDL_EVENT_MOUSE_BUTTON_UP;
                 click.button.button=SDL_BUTTON_LEFT;
-                click.button.x=632;
-                click.button.y=22;
+                click.button.x=692;
+                click.button.y=24;
                 SDL_PushEvent(&click);
                 return Status{};
             },true,opts);
@@ -166,7 +278,7 @@ int main(int argc,char** argv) {
             std::thread back([&]{
                 SDL_Delay(1200);
                 SDL_RunOnMainThread([](void*){snapshot("packs.png");},nullptr,false);
-                press(580,152);
+                press(648,324);
                 SDL_Delay(100);
                 SDL_Event escape{};
                 escape.type=SDL_EVENT_KEY_DOWN;
@@ -174,7 +286,7 @@ int main(int argc,char** argv) {
                 SDL_PushEvent(&escape);
             });
             auto importResult=home([&]{
-                if(++visits==1) press(465,29);
+                if(++visits==1) press(400,24);
                 return Status::unavailable(true);
             },true,opts);
             back.join();
@@ -184,43 +296,52 @@ int main(int argc,char** argv) {
             Options restored;
             restored.root=opts.root;
             loadSettings(restored);
-            require(restored.automatic && restored.vulkan,"Saved Auto");
+            require(restored.automatic && restored.vulkan && restored.viaLauncher,"Saved Auto");
+            opts.viaLauncher=false;
+            saveSettings(opts);
+            loadSettings(restored);
+            require(!restored.viaLauncher,"Saved launcher gate");
+            opts.viaLauncher=true;
+            saveSettings(opts);
             auto start=SDL_GetTicks();
             auto next=home([]{return Status{"Update available","Engine",false,true};},true,opts);
             require(next==Action::Update && SDL_GetTicks()-start>=1000,"Auto update delay");
             start=SDL_GetTicks();
             next=home([&]{
                 auto elapsed=SDL_GetTicks()-start;
-                if(elapsed>1500) press(580,152);
-                if(elapsed>4000) press(632,22);
+                if(elapsed>1500) press(640,324);
+                if(elapsed>4000) press(692,24);
                 return Status{"Ready to install","6 components",false,true,"None","0.0.1-alpha-6",20971520,false,true};
             },true,opts);
             require(next==Action::Update && SDL_GetTicks()-start>=1500,"Fresh install waits for Install");
             start=SDL_GetTicks();
-            next=home([]{return Status{"Up to date","Ready"};},true,opts);
-            require(next==Action::Play && SDL_GetTicks()-start>=1000,"Auto play delay");
+            next=home([&]{
+                if(SDL_GetTicks()-start>1500) press(692,24);
+                return Status{"Up to date","Ready"};
+            },true,opts);
+            require(next==Action::Quit && SDL_GetTicks()-start>=1500,"Autoupdate does not start the game");
             start=SDL_GetTicks();
             next=home([&]{
-                if(SDL_GetTicks()-start>2500) press(632,22);
+                if(SDL_GetTicks()-start>1500) press(692,24);
                 return Status::unavailable(true);
             },true,opts);
-            require(next==Action::Play && SDL_GetTicks()-start>=1000,"Offline auto play");
+            require(next==Action::Quit && SDL_GetTicks()-start>=1500,"Offline Autoupdate does not start the game");
             start=SDL_GetTicks();
             next=home([&]{
-                if(opts.automatic && SDL_GetTicks()-start>200) press(272,29);
-                if(SDL_GetTicks()-start>1200) press(632,22);
-                return Status::unavailable(true);
+                if(opts.automatic && SDL_GetTicks()-start>200) press(530,24);
+                if(SDL_GetTicks()-start>1500) press(692,24);
+                return Status{"Update available","Engine",false,true};
             },true,opts);
-            require(next==Action::Quit && !opts.automatic,"Cancel offline countdown");
+            require(next==Action::Quit && !opts.automatic,"Cancel update countdown");
             opts.automatic=true;
             saveSettings(opts);
             auto done=transfer([&](Progress progress){
                 progress(318*1048576);
                 SDL_Delay(160);
                 SDL_RunOnMainThread([](void*){snapshot("transfer.png");},nullptr,true);
-                press(272,29);
+                press(530,24);
                 SDL_Delay(200);
-                press(475,152);
+                press(530,324);
                 SDL_Delay(200);
                 progress(1);
             },502*1048576,Status{},opts);
@@ -235,7 +356,7 @@ int main(int argc,char** argv) {
             std::thread skip([&]{
                 SDL_Delay(400);
                 for(int i=0;i<8;i++) {
-                    press(580,152);
+                    press(648,324);
                     SDL_Delay(80);
                 }
             });
