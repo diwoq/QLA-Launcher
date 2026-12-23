@@ -1,19 +1,20 @@
-<h1 align="center">QLA Launcher</h1>
-
-<p align="center">Install QLA and keep your game files up to date.</p>
+<h1 align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/launcher-logo.png"><img src="docs/launcher-logo-dark.png" width="44" align="absmiddle" alt=""></picture> QLA Launcher</h1>
 
 <p align="center">
-  <a href="https://github.com/diwoq/QLA-Launcher/releases/latest/download/qla-launcher-win64.zip"><img src="docs/release/launcher-windows-x64-card.svg" width="240" alt="QLA Launcher · Windows x64"></a><a href="https://github.com/diwoq/QLA-Launcher/releases/latest/download/qla-launcher-linux-x64.tar.gz"><img src="docs/release/launcher-linux-x64-card.svg" width="240" alt="QLA Launcher · Linux x64"></a><br>
-  <a href="https://github.com/diwoq/QLA-Launcher/releases/latest/download/qla-launcher-win-arm64.zip"><img src="docs/release/launcher-windows-arm64-card.svg" width="240" alt="QLA Launcher · Windows ARM64"></a><a href="https://github.com/diwoq/QLA-Launcher/releases/latest/download/qla-launcher-linux-arm64.tar.gz"><img src="docs/release/launcher-linux-arm64-card.svg" width="240" alt="QLA Launcher · Linux ARM64"></a>
+  Install QLA and keep your game files up to date.
 </p>
 
-Choose **x64** for most Intel or AMD computers. Choose **ARM64** for Windows on Arm or a 64-bit ARM Linux system.
+<p align="center">
+  <a href="https://github.com/diwoq/QLA-Launcher/releases/latest/download/qla-launcher-win64.zip"><img src="docs/release/launcher-windows-split-en.svg" width="187" alt="Launcher · Windows x64"></a><a href="https://github.com/diwoq/QLA-Launcher/releases/latest/download/qla-launcher-linux-x64.tar.gz"><img src="docs/release/launcher-linux-split-en.svg" width="187" alt="Launcher · Linux x64"></a><br>
+  <sub>ARM64　<a href="https://github.com/diwoq/QLA-Launcher/releases/latest/download/qla-launcher-win-arm64.zip">Windows</a>　·　<a href="https://github.com/diwoq/QLA-Launcher/releases/latest/download/qla-launcher-linux-arm64.tar.gz">Linux</a></sub>
+</p>
 
 ## First launch
 
 1. Extract the archive and run `qla-launcher.exe` on Windows or `./qla-launcher` on Linux as your regular user.
-2. Select the game folder containing the original game data and click **Install**.
-3. Click **Play**. The launcher checks signed releases and downloads only changed components.
+2. Select the game folder and click **Install**. The launcher is copied into that folder. Vulkan is selected by default.
+3. If QLA is missing, the same window downloads and installs it. If the nine Quake III Arena packs are missing, import them or choose Skip.
+4. The server browser then opens in that session. Later launches open the browser directly. The launcher checks signed releases and downloads only changed components. Autoupdate installs those updates by itself and leaves Play manual.
 
 Linux builds target Ubuntu 24.04 or compatible systems with libcurl, OpenSSL 3 and a graphical desktop.
 
@@ -26,10 +27,30 @@ git submodule update --init --recursive
 python -m pip install 'cryptography>=44'
 cmake -S code/launcher -B build/launcher -DCMAKE_BUILD_TYPE=Release -DQLA_PUBLIC_KEY="$(cat game-public.hex)"
 cmake --build build/launcher --config Release --parallel
+ctest --test-dir build/launcher -C Release -R "^launcher-network$" --output-on-failure --no-tests=error
 python -B code/launcher/test_updates.py build/launcher/launcher-tests
 ```
 
 On Visual Studio use build/launcher/Release/launcher-tests.exe for the last step.
+The network test uses local UDP fixtures for both master and game servers. It requires no game installation or public network access.
+
+## Server queries and launch options
+
+For an installed game the resizable browser opens on Home. The last played server appears there as a card, with Last played on the map image. Settings can hide that card. The Theme dropdown switches White, Graphite, Coal, Rose or Teal. Open Servers, select a row, then use Favorite and Pin to Home on the server card. The context menu has the same actions. Drag card headings to reorder them. The bell watches activity or a free slot while the browser is running. Set the player threshold in Settings. Game and launcher updates download in that same window: a full-width progress bar sits along the bottom with speed, size, remaining time, Pause and Cancel. Changelog shows the short QLA player notes from WHATSNEW.md and the launcher notes from this build. The public server list loads only on Servers. Stop ends that scan. Favorites and History refresh only the servers on those pages. On Favorites, enter an IPv4 address or IPv4:port and click Add. The launcher detects Q3A or QL from the server reply. A missing port uses 27960. First installation uses the compact window for the game folder, the QLA download and the optional Q3A import, then opens the browser. Explicit command-line launches still use the compact window.
+
+By default, starting `qla` or `qla-vulkan` opens the launcher first. Settings → **Start game through launcher** can turn that off, so the game starts directly and updates stay in `qla-launcher`. Autoupdate installs a signed game or launcher update without pressing Update. It does not start the game.
+
+Use F5 or the refresh icon in the top bar to refresh the current page. On Servers that reloads the public directory. In Servers, Q3A addresses sharing a cleaned name, mode and map appear as one row. Click the xN badge to open a list of the copies under the click and pick an endpoint. Favorites and History keep individual addresses. Servers reporting Players_Red and Players_Blue in Q3A status replies show two team columns.
+
+Right-click a server row or card to connect, manage favorites and pins, set an alert, copy the game address or hide servers. Hide can match a single game and query endpoint, an IP across all ports, or an exact name without Quake colors. Rules only affect Servers. Remove individual rules under Settings → Ignore list.
+
+For offline UI screenshots run `launcher-tests --browser-preview <game-folder>` from a writable output directory with SDL_VIDEO_DRIVER=dummy and SDL_RENDER_DRIVER=software. This renders six PNG files using sample server data and local map previews without launching the game.
+
+Use `qla-launcher --connect IPv4:port` or `qla-launcher --reconnect` and choose Play in the existing launcher. Place an optional `--renderer vulkan` before the connection option. The address must be the query endpoint. The launcher checks the protocol and passes the game port to the client. The last 100 launch requests are stored in launcher.json. A launch does not confirm that the server accepted the player.
+
+The separate build tool `server-check q3a` or `server-check ql` counts public endpoints without polling every server. Q3A combines id Software and ioquake3 results for protocols 68 and 71. QL reads public steam://connect links from [QuakeList](https://quakelist.net/ALL/) first and tries the Steam master if the page is unavailable or has no usable addresses. Both games have independent query queues. Use `server-check browser` to test the first visible QL result with up to eight addresses per catalog. No game files are required for these checks.
+
+Use `server-check q3a IPv4:port` or `server-check ql IPv4:port` to inspect one endpoint. A value of -1 means the field is unavailable. Use `server-check auto IPv4:port` to test game detection without starting the client. The network library uses [libbzip2](https://sourceware.org/bzip2/) by Julian Seward for compressed A2S packets.
 
 ## Updates
 
