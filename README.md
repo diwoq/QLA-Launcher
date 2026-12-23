@@ -54,6 +54,6 @@ Use `server-check q3a IPv4:port` or `server-check ql IPv4:port` to inspect one e
 
 ## Updates
 
-Version 1.0.0 is the bootstrap download. Its serial is 1. Version 1.0.1 uses serial 2. Legacy QLA clients receive a bridge through the signed game manifest. New clients keep their running binary unless a signed launcher release has a higher serial. A missing launcher feed leaves game updates available.
+Version 1.0.0 is the bootstrap download. Its serial is 1. Version 1.0.1 uses serial 2. Version 1.0.2 uses serial 3. Legacy QLA clients receive a bridge through the signed game manifest. New clients keep their running binary unless a signed launcher release has a higher serial. A missing launcher feed leaves game updates available.
 
 For a later release increment launcherSerial in main.cpp, the displayed version in ui.cpp and browser_ui.inl, and the matching CHANGELOG.md heading, then push main. CI builds the four platforms, signs `manifest.json` with the repository Actions secrets and publishes `v`-prefixed Latest. Keep the signing key out of the repository. Add `QLA_SIGNING_KEY` and `QLA_SIGNING_PASSWORD` once under Settings → Secrets and variables → Actions. `QLA_SIGNING_KEY` is `private.qla.enc` in base64. The public key can stay in `game-public.hex`.

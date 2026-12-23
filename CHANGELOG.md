@@ -1,5 +1,9 @@
 # QLA Launcher changelog
 
+## 1.0.2 (2026-12-23)
+
+- Changelog cards keep their full rounded background at the top of the list.
+
 ## 1.0.1 (2026-12-23)
 
 The launcher is now a server browser for Quake Live and Quake III Arena.

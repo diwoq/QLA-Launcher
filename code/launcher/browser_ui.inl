@@ -1510,7 +1510,7 @@ Action browserHome(const std::function<Status()>& poll,bool preview,Options& opt
             if(button(118,top+54,110,"Launcher",logTab==1)){if(!logTab){logTab=1;scroll=0;logSelRow0=-1;}}
             if(button(W-210,top+54,186,"Open release notes"))
                 SDL_OpenURL(logTab?"https://github.com/diwoq/QLA-Launcher/releases":"https://github.com/diwoq/Quake-Live-Arena/releases");
-            w.text(24,top+112,logTab?"Launcher   /   1.0.1":"QLA   /   "+status.installed+"   /   "+status.available,white,16);
+            w.text(24,top+112,logTab?"Launcher   /   1.0.2":"QLA   /   "+status.installed+"   /   "+status.available,white,16);
             string markdown=preview?(logTab?launcherChangelog:"## 0.0.1-alpha-12\n\n- Restored +wstats\n- Spectator HUD fix"):
                 logTab?launcherChangelog:engineLog;
             struct LogRow {string text; int size; int color; int block=-1;};
@@ -1594,15 +1594,16 @@ Action browserHome(const std::function<Status()>& poll,bool preview,Options& opt
                 label(24,listTop+24,engineLogJob.valid()?"Loading changelog...":
                     engineLogError.empty()?"Changelog unavailable":engineLogError,W-56,muted);
             else {
-                SDL_Rect clip{16,listTop,W-40,listH};
+                const int cardPad=3;
+                SDL_Rect clip{16,listTop-cardPad,W-40,listH+cardPad*2};
                 SDL_SetRenderClipRect(w.r,&clip);
                 for(int i=0;i<int(wrapped.size());){
                     if(wrapped[i].block<0){++i;continue;}
                     int start=i, id=wrapped[i].block;
                     while(i<int(wrapped.size()) && wrapped[i].block==id) ++i;
-                    int y=listTop+(start-scroll)*rowH-3;
-                    int h=(i-start)*rowH+6;
-                    if(y+h<listTop || y>listTop+listH) continue;
+                    int y=listTop+(start-scroll)*rowH-cardPad;
+                    int h=(i-start)*rowH+cardPad*2;
+                    if(y+h<listTop-cardPad || y>listTop+listH+cardPad) continue;
                     w.rect(16,y,W-40,h,9,line);
                     w.rect(17,y+1,W-42,h-2,8,panel);
                 }
