@@ -70,6 +70,9 @@ int main(int argc,char** argv) {
             auto copy=servers::Preferences::load(root);
             require(copy.encode()==prefs.encode() && copy.matches(s) && copy.threshold(s)==3,
                     "Server preferences round trip");
+            require(!fs::exists(root/"servers.json"),"Legacy servers file removed");
+            require(readConfig(root).contains("servers"),"Servers stored in launcher.json");
+            require(readConfig(root).contains("serverLaunches"),"Launch history kept");
             require(copy.showLastPlayed,"Default last played card");
             require(copy.theme==2,"Default graphite theme");
             prefs.showLastPlayed=false;
@@ -120,6 +123,14 @@ int main(int argc,char** argv) {
             auto migrated=servers::Preferences::decode(old.dump());
             require(migrated.modes==std::set<string>{"3"} && migrated.mods==std::set<string>{"osp"},
                     "Legacy single filter");
+            auto kept=readConfig(root);
+            kept.erase("servers");
+            writeConfig(root,kept);
+            writeFile(root/"servers.json",changed.encode());
+            auto fromLegacy=servers::Preferences::load(root);
+            require(fromLegacy.encode()==changed.encode() && !fs::exists(root/"servers.json") &&
+                    readConfig(root).contains("servers") && readConfig(root).contains("serverLaunches"),
+                    "Migrated servers.json into launcher.json");
             servers::ServerModel model;
             model.discoverPublic([](servers::Game g)->servers::Directory {
                 if(g==servers::Game::QL) throw std::runtime_error("offline");

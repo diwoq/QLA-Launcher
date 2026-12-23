@@ -180,7 +180,11 @@ Action browserHome(const std::function<Status()>& poll,bool preview,Options& opt
     string note,selected,typed,favoriteAddress,drag;
     bool favoriteAdd=false;
     int favoriteAddX=0,favoriteAddY=0,favoritePopX=0,favoritePopY=0;
-    if(!preview) try {p=Preferences::load(opts.root);} catch(...) {note="Could not read servers.json";}
+    if(!preview) try {p=Preferences::load(opts.root);} catch(...) {note="Could not read launcher.json";}
+    if(!preview) for(auto name:{"qla-whatsnew.md","qla-changelog.md"}) {
+        auto file=opts.root/name;
+        if(fs::is_regular_file(file) && !linked(file)) fs::remove(file);
+    }
     if(!history.empty()) p.lastServer=history.front();
     bool dirty=false;
     int page=0,edit=0,scroll=0,offset=0,settingsScroll=0;
@@ -583,38 +587,16 @@ Action browserHome(const std::function<Status()>& poll,bool preview,Options& opt
         menuY=std::clamp(int(w.my),5,viewH-300);
     };
     string engineLog,engineLogError;
-    std::map<string,string> engineDates;
-    std::future<std::pair<string,string>> engineLogJob;
-    auto rememberDates=[&](const string& markdown){
-        std::istringstream in(markdown);
-        string line;
-        while(std::getline(in,line)){
-            if(!line.empty() && line.back()=='\r') line.pop_back();
-            if(line.rfind("## ",0)!=0) continue;
-            auto open=line.find('('), close=line.find(')');
-            if(open==string::npos || close==string::npos || close<=open+1) continue;
-            string version=line.substr(3,open-3);
-            while(!version.empty() && version.back()==' ') version.pop_back();
-            engineDates[version]=line.substr(open+1,close-open-1);
-        }
-    };
+    std::future<string> engineLogJob;
+    bool engineLogTried=false;
     auto loadEngineLog=[&]{
-        if(preview || engineLogJob.valid()) return;
-        try {
-            auto cached=opts.root/"qla-whatsnew.md";
-            if(engineLog.empty() && fs::is_regular_file(cached)) engineLog=readFile(cached,metadataLimit);
-            auto dates=opts.root/"qla-changelog.md";
-            if(engineDates.empty() && fs::is_regular_file(dates)) rememberDates(readFile(dates,metadataLimit));
-        } catch(const std::exception&) {}
+        if(preview || engineLogJob.valid() || !engineLog.empty() || engineLogTried) return;
+        engineLogTried=true;
+        engineLogError.clear();
         engineLogJob=std::async(std::launch::async,[]{
-            string notes=download("/diwoq/Quake-Live-Arena/raw/main/WHATSNEW.md",metadataLimit,[](size_t){});
-            string full;
-            try {full=download("/diwoq/Quake-Live-Arena/raw/main/CHANGELOG.md",metadataLimit,[](size_t){});}
-            catch(const std::exception&) {}
-            return std::make_pair(notes,full);
+            return download("/diwoq/Quake-Live-Arena/raw/main/WHATSNEW.md",metadataLimit,[](size_t){});
         });
     };
-    loadEngineLog();
     auto details=[&](int x,int y,int a,int h,string id,bool home,const char* badge=""){
         if(rightClick && w.hit(x,y,a,h)) openMenu(id);
         auto& row=model.entries[id];
@@ -778,14 +760,8 @@ Action browserHome(const std::function<Status()>& poll,bool preview,Options& opt
         auto status=poll();
         if(engineLogJob.valid() && engineLogJob.wait_for(0s)==std::future_status::ready){
             try {
-                auto fetched=engineLogJob.get();
-                engineLog=fetched.first;
+                engineLog=engineLogJob.get();
                 engineLogError.clear();
-                try {writeFile(opts.root/"qla-whatsnew.md",engineLog);} catch(const std::exception&) {}
-                if(!fetched.second.empty()){
-                    rememberDates(fetched.second);
-                    try {writeFile(opts.root/"qla-changelog.md",fetched.second);} catch(const std::exception&) {}
-                }
             } catch(const std::exception& e) {
                 engineLogError=engineLog.empty()?e.what():string{};
             }
@@ -1039,6 +1015,7 @@ Action browserHome(const std::function<Status()>& poll,bool preview,Options& opt
         if(page!=shownPage){
             if(!preview && shownPage==1) model.stopPublic();
             shownPage=page;
+            if(page==5) engineLogTried=false;
             if(!preview){
                 if(page==1) model.discoverPublic();
                 refresh();
@@ -1527,6 +1504,7 @@ Action browserHome(const std::function<Status()>& poll,bool preview,Options& opt
                 }
             }
         } else {
+            loadEngineLog();
             w.text(24,top+30,"Changelog",white,23);
             if(button(24,top+54,85,"QLA",logTab==0)){if(logTab){logTab=0;scroll=0;logSelRow0=-1;}}
             if(button(118,top+54,110,"Launcher",logTab==1)){if(!logTab){logTab=1;scroll=0;logSelRow0=-1;}}
@@ -1564,10 +1542,6 @@ Action browserHome(const std::function<Status()>& poll,bool preview,Options& opt
                             date=heading.substr(open+2,heading.size()-open-3);
                             heading.resize(open);
                         }
-                    }
-                    if(date.empty() && !logTab){
-                        auto found=engineDates.find(heading);
-                        if(found!=engineDates.end()) date=found->second;
                     }
                     wrap(heading,16,white);
                     if(!date.empty()) wrap(date,13,faint);

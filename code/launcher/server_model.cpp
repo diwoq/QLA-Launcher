@@ -148,12 +148,20 @@ Preferences Preferences::decode(const string& text) {
     return p;
 }
 
-void Preferences::save(const fs::path& root) const {
-    auto file=root/"servers.json";
-    auto temp=root/("servers.json.tmp-"+to_string(chrono::steady_clock::now().time_since_epoch().count()));
-    require(!linked(file) && !linked(temp) && !fs::exists(temp),"Invalid server preferences path");
+static Json readLauncher(const fs::path& root) {
+    auto file=root/"launcher.json";
+    require(!linked(file),"Unexpected configuration link");
+    if(!fs::exists(file)) return Json::object();
+    auto data=Json::parse(readFile(file,metadataLimit));
+    require(data.is_object(),"Invalid launcher configuration");
+    return data;
+}
+static void writeLauncher(const fs::path& root,const Json& data) {
+    auto file=root/"launcher.json";
+    auto temp=root/("launcher.json.tmp-"+to_string(chrono::steady_clock::now().time_since_epoch().count()));
+    require(!linked(file) && !linked(temp) && !fs::exists(temp),"Invalid configuration path");
     try {
-        writeFile(temp,encode());
+        writeFile(temp,data.dump(2));
         fs::rename(temp,file);
     } catch(...) {
         error_code ec;
@@ -161,10 +169,33 @@ void Preferences::save(const fs::path& root) const {
         throw;
     }
 }
-Preferences Preferences::load(const fs::path& root) {
+static void removeLegacyServers(const fs::path& root) {
     auto file=root/"servers.json";
+    if(!fs::exists(file)) return;
     require(!linked(file),"Invalid server preferences path");
-    return fs::exists(file)?decode(readFile(file)):Preferences{};
+    fs::remove(file);
+}
+void Preferences::save(const fs::path& root) const {
+    auto data=readLauncher(root);
+    data["servers"]=Json::parse(encode());
+    writeLauncher(root,data);
+    removeLegacyServers(root);
+}
+Preferences Preferences::load(const fs::path& root) {
+    auto data=readLauncher(root);
+    if(data.contains("servers")) {
+        auto prefs=decode(data.at("servers").dump());
+        removeLegacyServers(root);
+        return prefs;
+    }
+    auto legacy=root/"servers.json";
+    require(!linked(legacy),"Invalid server preferences path");
+    if(!fs::exists(legacy)) return {};
+    auto prefs=decode(readFile(legacy,metadataLimit));
+    data["servers"]=Json::parse(prefs.encode());
+    writeLauncher(root,data);
+    removeLegacyServers(root);
+    return prefs;
 }
 
 void ServerModel::discoverPublic(const function<Directory(Game)>& lookup) {

@@ -46,7 +46,7 @@ Right-click a server row or card to connect, manage favorites and pins, set an a
 
 For offline UI screenshots run `launcher-tests --browser-preview <game-folder>` from a writable output directory with SDL_VIDEO_DRIVER=dummy and SDL_RENDER_DRIVER=software. This renders six PNG files using sample server data and local map previews without launching the game.
 
-Use `qla-launcher --connect IPv4:port` or `qla-launcher --reconnect` and choose Play in the existing launcher. Place an optional `--renderer vulkan` before the connection option. The address must be the query endpoint. The launcher checks the protocol and passes the game port to the client. The last 100 launch requests are stored in launcher.json. A launch does not confirm that the server accepted the player.
+Use `qla-launcher --connect IPv4:port` or `qla-launcher --reconnect` and choose Play in the existing launcher. Place an optional `--renderer vulkan` before the connection option. The address must be the query endpoint. The launcher checks the protocol and passes the game port to the client. The last 100 launch requests and the browser settings are stored in launcher.json. A launch does not confirm that the server accepted the player.
 
 The separate build tool `server-check q3a` or `server-check ql` counts public endpoints without polling every server. Q3A combines id Software and ioquake3 results for protocols 68 and 71. QL reads public steam://connect links from [QuakeList](https://quakelist.net/ALL/) first and tries the Steam master if the page is unavailable or has no usable addresses. Both games have independent query queues. Use `server-check browser` to test the first visible QL result with up to eight addresses per catalog. No game files are required for these checks.
 
