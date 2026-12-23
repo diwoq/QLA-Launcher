@@ -52,6 +52,7 @@ inline const string suffix="."+arch;
 #endif
 string sha(const string&);
 string download(const string&, size_t, Progress);
+string quakeListPage();
 vector<fs::path> steamPaths(bool q3=false);
 struct PackPlan {
     fs::path source, destination;

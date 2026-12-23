@@ -15,22 +15,39 @@ set(SDL_STATIC ON CACHE BOOL "")
 set(SDL_TEST_LIBRARY OFF CACHE BOOL "")
 add_subdirectory(../SDL3 SDL EXCLUDE_FROM_ALL)
 set(m "${deps}/miniz-3.0.2")
-add_library(launcher-core STATIC platform.cpp packs.cpp ui.cpp ../client/tweetnacl.c
+set(bz "${deps}/bzip2-1.0.8")
+add_library(launcher-bzip STATIC "${bz}/bzlib.c" "${bz}/blocksort.c" "${bz}/compress.c"
+    "${bz}/crctable.c" "${bz}/decompress.c" "${bz}/huffman.c" "${bz}/randtable.c")
+target_include_directories(launcher-bzip PUBLIC "${bz}")
+add_library(launcher-network STATIC servers.cpp servers.h)
+target_link_libraries(launcher-network PRIVATE launcher-bzip)
+target_compile_definitions(launcher-network PRIVATE NOMINMAX)
+if(WIN32)
+    target_link_libraries(launcher-network PUBLIC ws2_32)
+endif()
+add_executable(network-tests test_servers.cpp)
+target_link_libraries(network-tests PRIVATE launcher-network)
+enable_testing()
+add_test(NAME launcher-network COMMAND "${Python3_EXECUTABLE}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/test_servers.py" "$<TARGET_FILE:network-tests>")
+add_library(launcher-core STATIC platform.cpp directory.cpp server_model.cpp server_model.h packs.cpp ui.cpp ../client/tweetnacl.c
     "${m}/miniz.c" "${m}/miniz_tinfl.c" "${m}/miniz_tdef.c" "${m}/miniz_zip.c")
 # Launcher builds can change independently of the game version.
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-    main.cpp ui.cpp launcher.h platform.cpp packs.cpp prepare.py eclipse.png header-logo.png ../sdl/sdl_icon.h
+    main.cpp ui.cpp launcher.h platform.cpp directory.cpp server_model.cpp server_model.h packs.cpp servers.cpp servers.h prepare.py eclipse.png header-logo.png ../sdl/sdl_icon.h
     ../../content/pak01/fonts/Outfit-SemiBold.ttf ../../content/pak01/fonts/Outfit-OFL.txt)
 string(TIMESTAMP launcher_build "%Y%m%d%H%M%S" UTC)
 add_executable(qla-launcher WIN32 main.cpp)
 target_link_libraries(qla-launcher PRIVATE launcher-core)
+add_executable(server-check server_check.cpp)
+target_link_libraries(server-check PRIVATE launcher-core)
 add_executable(launcher-tests test.cpp)
 target_link_libraries(launcher-tests PRIVATE launcher-core)
 foreach(target qla-launcher launcher-tests)
     target_compile_definitions(${target} PRIVATE QLA_LAUNCHER_BUILD="${launcher_build}")
 endforeach()
 target_include_directories(launcher-core PUBLIC "${deps}" "${m}" "${CMAKE_BINARY_DIR}")
-target_link_libraries(launcher-core PUBLIC SDL3::SDL3-static)
+target_link_libraries(launcher-core PUBLIC SDL3::SDL3-static launcher-network)
 target_compile_definitions(launcher-core PUBLIC NOMINMAX
     QLA_PUBLIC_KEY="${QLA_PUBLIC_KEY}" _CRT_SECURE_NO_WARNINGS)
 if(WIN32)

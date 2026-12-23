@@ -107,9 +107,9 @@ string sha(const string& data) {
     return s.str();
 }
 
-string download(const string& path,size_t limit,Progress progress) {
+static string httpsGet(const string& domain,const string& path,size_t limit,Progress progress) {
     string body;
-    const int timeout=progress?30000:2000;
+    const int timeout=progress?30000:domain=="github.com"?2000:8000;
 #ifdef _WIN32
     struct Handle {
         HINTERNET h;
@@ -117,14 +117,14 @@ string download(const string& path,size_t limit,Progress progress) {
     };
     Handle session{WinHttpOpen(L"QLA",WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,nullptr,nullptr,0)};
     require(session.h && WinHttpSetTimeouts(session.h,timeout,timeout,timeout,timeout),"WinHTTP");
-    Handle host{WinHttpConnect(session.h,L"github.com",443,0)};
+    Handle host{WinHttpConnect(session.h,std::wstring(domain.begin(),domain.end()).c_str(),443,0)};
     Handle req{WinHttpOpenRequest(host.h,L"GET",std::wstring(path.begin(),path.end()).c_str(),
         nullptr,nullptr,nullptr,WINHTTP_FLAG_SECURE)};
     DWORD code=0,len=sizeof(code);
     require(req.h && WinHttpSendRequest(req.h,nullptr,0,nullptr,0,0,0) &&
         WinHttpReceiveResponse(req.h,nullptr) &&
         WinHttpQueryHeaders(req.h,WINHTTP_QUERY_STATUS_CODE|WINHTTP_QUERY_FLAG_NUMBER,
-            nullptr,&code,&len,nullptr) && code==200,"GitHub HTTP "+std::to_string(code));
+            nullptr,&code,&len,nullptr) && code==200,domain+" HTTP "+std::to_string(code));
     char buf[65536];
     DWORD n;
     for (;;) {
@@ -148,7 +148,7 @@ string download(const string& path,size_t limit,Progress progress) {
     };
     CURL* c=curl_easy_init();
     require(c,"curl");
-    curl_easy_setopt(c,CURLOPT_URL,("https://github.com"+path).c_str());
+    curl_easy_setopt(c,CURLOPT_URL,("https://"+domain+path).c_str());
     curl_easy_setopt(c,CURLOPT_WRITEFUNCTION,write);
     curl_easy_setopt(c,CURLOPT_WRITEDATA,&sink);
     curl_easy_setopt(c,CURLOPT_FAILONERROR,1L);
@@ -160,6 +160,14 @@ string download(const string& path,size_t limit,Progress progress) {
     require(result==CURLE_OK,curl_easy_strerror(result));
 #endif
     return body;
+}
+
+string download(const string& path,size_t limit,Progress progress) {
+    return httpsGet("github.com",path,limit,progress);
+}
+
+string quakeListPage() {
+    return httpsGet("quakelist.net","/ALL/",4*1024*1024,{});
 }
 
 string clientVersion(const fs::path& root) {

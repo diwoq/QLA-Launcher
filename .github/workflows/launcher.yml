@@ -32,6 +32,7 @@ jobs:
           if [[ "$RUNNER_OS" == Windows && "$RUNNER_ARCH" == ARM64 ]]; then args=(-A ARM64); fi
           cmake "${args[@]}" -S code/launcher -B build/launcher -DCMAKE_BUILD_TYPE=Release -DQLA_PUBLIC_KEY="$key"
       - run: cmake --build build/launcher --config Release --parallel 4
+      - run: ctest --test-dir build/launcher -C Release -R "^launcher-network$" --output-on-failure --no-tests=error
       - name: Test signed updates
         shell: bash
         run: |

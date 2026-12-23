@@ -4,10 +4,13 @@ from pathlib import Path
 import sys
 import urllib.request
 import zipfile
+import tarfile
 
 deps, out = map(Path, sys.argv[1:])
 deps.mkdir(parents=True, exist_ok=True)
 sources = {
+    "bzip2.tar.gz": ("https://sourceware.org/pub/bzip2/bzip2-1.0.8.tar.gz",
+        "ab5a03176ee106d3f0fa90e381da478ddae405918153cca248e682cd0c4a2269"),
     "json.hpp": ("https://raw.githubusercontent.com/nlohmann/json/v3.12.0/single_include/nlohmann/json.hpp",
         "aaf127c04cb31c406e5b04a63f1ae89369fccde6d8fa7cdda1ed4f32dfc5de63"),
     "miniz.zip": ("https://codeload.github.com/richgel999/miniz/zip/refs/tags/3.0.2",
@@ -26,6 +29,14 @@ for name, (url, digest) in sources.items():
         raise ValueError(f"Hash mismatch for {name}")
     if not path.exists():
         path.write_bytes(data)
+with tarfile.open(deps / "bzip2.tar.gz") as archive:
+    bz = deps / "bzip2-1.0.8"
+    bz.mkdir(exist_ok=True)
+    for name in ("bzlib.c", "bzlib.h", "bzlib_private.h", "blocksort.c", "compress.c",
+                 "crctable.c", "decompress.c", "huffman.c", "randtable.c", "LICENSE"):
+        content = archive.extractfile(f"{bz.name}/{name}").read()
+        if not (bz / name).exists() or (bz / name).read_bytes() != content:
+            (bz / name).write_bytes(content)
 with zipfile.ZipFile(deps / "miniz.zip") as archive:
     for name in archive.namelist():
         if name.endswith((".h", ".c")) and not (deps / name).exists():
