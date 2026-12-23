@@ -1,6 +1,6 @@
 # QLA Launcher changelog
 
-## Local build (2026-12-23)
+## 1.0.1 (2026-12-23)
 
 The launcher is now a server browser for Quake Live and Quake III Arena.
 

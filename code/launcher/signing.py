@@ -67,3 +67,43 @@ def unlock(directory=HOME):
     if public_hex(key) != (directory/"public.hex").read_text("ascii").strip():
         raise ValueError("Public key mismatch")
     return key
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=["init","check","ci-sign"])
+    args = parser.parse_args()
+    try:
+        if args.action == "ci-sign":
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+            from release import sign_prepared
+            folder = Path(os.environ.get("QLA_RELEASE_DIR", "release"))
+            password = os.environ.get("QLA_SIGNING_PASSWORD", "").rstrip("\r\n")
+            encoded = "".join(os.environ.get("QLA_SIGNING_KEY", "").split())
+            public = os.environ.get("QLA_PUBLIC_KEY", "").strip()
+            version = os.environ.get("QLA_LAUNCHER_VERSION", "").strip()
+            serial = int(os.environ.get("QLA_LAUNCHER_SERIAL", "0"))
+            if not password or not encoded or not public or not version or serial < 1:
+                raise ValueError("QLA_SIGNING_PASSWORD, QLA_SIGNING_KEY, QLA_PUBLIC_KEY, QLA_LAUNCHER_VERSION and QLA_LAUNCHER_SERIAL are required")
+            try:
+                encrypted = base64.b64decode(encoded, validate=True)
+            except ValueError:
+                raise ValueError("QLA_SIGNING_KEY is not valid base64") from None
+            key = decrypt(encrypted, password.encode("utf-8"))
+            sign_prepared(folder, version, serial, public, lambda: key)
+            print("Signed", folder / "manifest.json")
+            sys.exit(0)
+        if args.action == "init":
+            if HOME.exists():
+                raise ValueError(f"{HOME} already exists. Refusing to replace keys.")
+            secret = prompt("New signing password (16+ characters): ")
+            if secret != prompt("Repeat password: "):
+                raise ValueError("Passwords differ")
+            create(HOME,secret)
+            print("Encrypted key saved. Verify it by entering the password again.")
+        key = unlock()
+        key.public_key().verify(key.sign(MAGIC), MAGIC)
+        print("Verified:",HOME)
+        print("QLA_PUBLIC_KEY =",public_hex(key))
+    except (ValueError,OSError) as exc:
+        sys.exit(str(exc))

@@ -13,7 +13,7 @@ with tempfile.TemporaryDirectory() as tmp:
     key = Ed25519PrivateKey.generate()
     for label in ("windows-x64.exe", "windows-arm64.exe", "linux-x64", "linux-arm64"):
         (source / ("qla-launcher-" + label)).write_bytes((public_hex(key) + label).encode())
-    prepare(source, out, "1.0.1", 2, key)
+    prepare(source, out, "1.0.1", 2, public_hex(key), key)
     raw = (out / "manifest.json").read_bytes()
     key.public_key().verify((out / "manifest.json.sig").read_bytes(), raw)
     for arch in ("x86_64", "arm64"):

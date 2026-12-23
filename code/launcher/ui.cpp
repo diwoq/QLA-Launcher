@@ -429,7 +429,7 @@ struct Window {
         rect(0,0,width,header,0,0x1a1a1a);
         drawMark(12,8,0xf0f0f0);
         text(50,32,"QLA",0xf0f0f0,20);
-        text(98,31,wizard?"Install":"Launcher 1.0.0",0xa3a3a3,13);
+        text(98,31,wizard?"Install":"Launcher 1.0.1",0xa3a3a3,13);
         if(wizard) {
             rect(0,header,rail,height-header,0,0x161616);
             rect(rail,header,1,height-header,0,0x333333);

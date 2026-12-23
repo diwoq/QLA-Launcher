@@ -2,13 +2,51 @@ name: QLA launcher checks
 on:
   workflow_dispatch:
   push:
+    branches: [main]
   pull_request:
     paths:
       - 'code/launcher/**'
+      - 'CHANGELOG.md'
+      - 'game-public.hex'
       - '.github/workflows/launcher.yml'
 permissions:
   contents: read
 jobs:
+  version:
+    name: Launcher version
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      serial: ${{ steps.check.outputs.serial }}
+      release: ${{ steps.check.outputs.release }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Read launcher version
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/.*Launcher \([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' code/launcher/ui.cpp | head -n 1)
+          serial=$(sed -n 's/.*launcherSerial=\([0-9][0-9]*\);.*/\1/p' code/launcher/main.cpp | head -n 1)
+          if [[ -z "$version" || -z "$serial" ]]; then
+            echo "::error::Launcher version or serial is missing"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "serial=$serial" >> "$GITHUB_OUTPUT"
+          tag="v$version"
+          tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')
+          if grep -Fxq -- "$tag" <<< "$tags"; then
+            echo "Release or draft $tag already exists. Skipping."
+            echo "release=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          fi
+
   check:
     strategy:
       matrix:
@@ -73,3 +111,94 @@ jobs:
           name: windows-${{ runner.arch }}
           path: qla-launcher-win*.zip
           if-no-files-found: error
+
+  release:
+    name: Sign and publish the launcher
+    needs: [version, check]
+    if: needs.version.outputs.release == 'true'
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: qla-launcher-release
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Assemble signed launcher release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+          SERIAL: ${{ needs.version.outputs.serial }}
+          QLA_PUBLIC_KEY: ${{ vars.QLA_PUBLIC_KEY }}
+          QLA_SIGNING_KEY: ${{ secrets.QLA_SIGNING_KEY }}
+          QLA_SIGNING_PASSWORD: ${{ secrets.QLA_SIGNING_PASSWORD }}
+        run: |
+          set -euo pipefail
+          public=$(tr -d '[:space:]' < game-public.hex)
+          if [[ -n "${QLA_PUBLIC_KEY}" && "$QLA_PUBLIC_KEY" != "$public" ]]; then
+            echo "::error::QLA_PUBLIC_KEY does not match game-public.hex"
+            exit 1
+          fi
+          if [[ -z "${QLA_SIGNING_PASSWORD}" || -z "${QLA_SIGNING_KEY}" ]]; then
+            echo "::error::Add repository secrets QLA_SIGNING_PASSWORD and QLA_SIGNING_KEY once."
+            exit 1
+          fi
+          python -m pip install 'cryptography>=44'
+          mkdir -p inputs
+          python - <<'PY'
+          from pathlib import Path
+          import tarfile, zipfile
+          root = Path("artifacts")
+          inputs = Path("inputs")
+          mapping = {
+              "qla-launcher-win64.zip": ("qla-launcher.exe", "qla-launcher-windows-x64.exe"),
+              "qla-launcher-win-arm64.zip": ("qla-launcher.exe", "qla-launcher-windows-arm64.exe"),
+              "qla-launcher-linux-x64.tar.gz": ("qla-launcher", "qla-launcher-linux-x64"),
+              "qla-launcher-linux-arm64.tar.gz": ("qla-launcher", "qla-launcher-linux-arm64"),
+          }
+          for archive, (member, dest) in mapping.items():
+              path = root/archive
+              if not path.is_file():
+                  raise SystemExit(f"Missing {archive}")
+              if path.suffix == ".zip":
+                  with zipfile.ZipFile(path) as zipped:
+                      data = zipped.read(member)
+              else:
+                  with tarfile.open(path) as tar:
+                      data = tar.extractfile(member).read()
+              (inputs/dest).write_bytes(data)
+          PY
+          tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')
+          if grep -Fxq -- "v$VERSION" <<< "$tags"; then
+            echo "::error::Release or draft v$VERSION already exists"
+            exit 1
+          fi
+          python -B code/launcher/release.py inputs release "$VERSION" "$SERIAL" --unsigned --all-platforms --public "$public"
+          QLA_PUBLIC_KEY="$public" QLA_LAUNCHER_VERSION="$VERSION" QLA_LAUNCHER_SERIAL="$SERIAL" \
+            QLA_RELEASE_DIR=release python -B code/launcher/signing.py ci-sign
+          python - <<PY
+          from pathlib import Path
+          version = "$VERSION"
+          text = Path("CHANGELOG.md").read_text(encoding="utf-8")
+          heading = f"## {version}"
+          lines = []
+          take = False
+          for line in text.splitlines():
+              if line.startswith("## "):
+                  if take:
+                      break
+                  take = line.startswith(heading)
+                  continue
+              if take:
+                  lines.append(line)
+          notes = "\n".join(lines).strip() or f"QLA Launcher {version}"
+          Path("release-notes.md").write_text(notes + "\n", encoding="utf-8")
+          PY
+          gh release create "v$VERSION" --latest --target "$GITHUB_SHA" --title "QLA Launcher $VERSION" \
+            --notes-file release-notes.md release/*

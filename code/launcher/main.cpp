@@ -386,7 +386,7 @@ string launcherBuild(const string& image) {
 }
 
 const string launcherBase="/diwoq/QLA-Launcher/releases/";
-constexpr unsigned launcherSerial=1;
+constexpr unsigned launcherSerial=2;
 
 // A game release can still carry the bridge for legacy clients. It must
 // never replace a newer standalone installation.

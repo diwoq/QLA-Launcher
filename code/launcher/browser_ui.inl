@@ -1510,7 +1510,7 @@ Action browserHome(const std::function<Status()>& poll,bool preview,Options& opt
             if(button(118,top+54,110,"Launcher",logTab==1)){if(!logTab){logTab=1;scroll=0;logSelRow0=-1;}}
             if(button(W-210,top+54,186,"Open release notes"))
                 SDL_OpenURL(logTab?"https://github.com/diwoq/QLA-Launcher/releases":"https://github.com/diwoq/Quake-Live-Arena/releases");
-            w.text(24,top+112,logTab?"Launcher   /   Local build":"QLA   /   "+status.installed+"   /   "+status.available,white,16);
+            w.text(24,top+112,logTab?"Launcher   /   1.0.1":"QLA   /   "+status.installed+"   /   "+status.available,white,16);
             string markdown=preview?(logTab?launcherChangelog:"## 0.0.1-alpha-12\n\n- Restored +wstats\n- Spectator HUD fix"):
                 logTab?launcherChangelog:engineLog;
             struct LogRow {string text; int size; int color; int block=-1;};

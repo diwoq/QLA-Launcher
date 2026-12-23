@@ -236,9 +236,9 @@ int main(int argc,char** argv) {
             game["platforms"][target]["launcher"]="legacy";
             require(selectLauncher(game,"current",nullptr).empty(),"Bridge fallback");
             require(matches("current",game["platforms"][target]["launcher"]),"Prevent launcher rollback");
-            feed={{"serial",launcherSerial+1},{"version","1.0.1"},{"product","QLA-Launcher"}};
+            feed={{"serial",launcherSerial+1},{"version","1.0.2"},{"product","QLA-Launcher"}};
             feed["platforms"][target]["launcher"]={{"asset","new.exe"}};
-            require(selectLauncher(game,"current",feed)==launcherBase+"download/v1.0.1/","Independent update");
+            require(selectLauncher(game,"current",feed)==launcherBase+"download/v1.0.2/","Independent update");
             feed["serial"]=launcherSerial;
             require(selectLauncher(game,"current",feed).empty(),"Ignore same release");
             Json parts=Json::object();
