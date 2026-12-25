@@ -3,6 +3,11 @@
 #include "main.cpp"
 #include "server_model.h"
 #include <iostream>
+#include <atomic>
+#include <mutex>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 static void snapshot(const char* name) {
     auto output=std::getenv("QLA_TEST_SCREENSHOTS");
@@ -25,7 +30,15 @@ int main(int argc,char** argv) {
             Options opts;
             opts.root=fs::u8path(argv[2]);
             vector<string> args;
-            browserHome([]{return Status{"Up to date","Ready"};},true,opts,args);
+            Status previewStatus{"Up to date","Ready"};
+            previewStatus.installed="0.0.1-alpha-12";
+            previewStatus.available="0.0.1-alpha-12";
+            if(SDL_getenv("QLA_PREVIEW_UPDATE")){
+                previewStatus={"Update available","Ready",false,true};
+                previewStatus.installed="0.0.1-alpha-12";
+                previewStatus.available="0.0.1-alpha-13";
+            }
+            browserHome([&]{return previewStatus;},true,opts,args);
             return 0;
         }
         if(argc==3 && string(argv[1])=="--server-history") {
@@ -227,6 +240,64 @@ int main(int argc,char** argv) {
             require(run() && starts==1 && readFile(dest)==readFile(self),"Install new launcher");
             require(run() && starts==2 && questions==3,"Identical launcher forwards silently");
             fs::remove_all(testDir);
+            {
+                std::atomic<bool> stop{false};
+                std::mutex receivedLock;
+                string received;
+                auto wake=[]{
+#ifdef _WIN32
+                    HANDLE pipe=CreateFileW(L"\\\\.\\pipe\\qla-game",GENERIC_READ|GENERIC_WRITE,0,nullptr,OPEN_EXISTING,0,nullptr);
+                    if(pipe!=INVALID_HANDLE_VALUE) CloseHandle(pipe);
+#endif
+                };
+                std::thread server([&]{
+#ifdef _WIN32
+                    while(!stop) {
+                        HANDLE pipe=CreateNamedPipeW(L"\\\\.\\pipe\\qla-game",PIPE_ACCESS_DUPLEX,
+                            PIPE_TYPE_BYTE|PIPE_READMODE_BYTE|PIPE_WAIT,4,256,256,0,nullptr);
+                        if(pipe==INVALID_HANDLE_VALUE) {SDL_Delay(20);continue;}
+                        BOOL connected=ConnectNamedPipe(pipe,nullptr)?TRUE:GetLastError()==ERROR_PIPE_CONNECTED;
+                        char buf[128];
+                        DWORD got=0;
+                        if(connected && ReadFile(pipe,buf,sizeof(buf)-1,&got,nullptr) && got) {
+                            buf[got]=0;
+                            string line(buf);
+                            if(line.rfind("CONNECT ",0)==0) {
+                                auto address=line.substr(8);
+                                while(!address.empty() && (address.back()=='\n'||address.back()=='\r')) address.pop_back();
+                                {
+                                    std::lock_guard<std::mutex> guard(receivedLock);
+                                    received=address;
+                                }
+                                DWORD wrote=0;
+                                WriteFile(pipe,"OK\n",3,&wrote,nullptr);
+                            }
+                        }
+                        DisconnectNamedPipe(pipe);
+                        CloseHandle(pipe);
+                    }
+#else
+                    (void)0;
+#endif
+                });
+                try {
+#ifdef _WIN32
+                    for(int i=0;i<50 && !gameAlive();i++) SDL_Delay(20);
+                    require(gameAlive(),"Game pipe missing");
+                    require(gameConnect("127.0.0.1:27960"),"Game connect IPC");
+                    std::lock_guard<std::mutex> guard(receivedLock);
+                    require(received=="127.0.0.1:27960","Game connect IPC address");
+#endif
+                } catch(...) {
+                    stop=true;
+                    wake();
+                    server.join();
+                    throw;
+                }
+                stop=true;
+                wake();
+                server.join();
+            }
             int frames=0;
             if(auto fixture=std::getenv("QLA_TEST_PACK_ROOT")) {
                 opts.root=fs::u8path(fixture);
@@ -258,12 +329,32 @@ int main(int argc,char** argv) {
             },true,opts);
             require(update==Action::Update,"Update button");
             int errorFrames=0;
+            bool retried=false;
             auto retry=home([&]{
                 require(windowID()==initial,"Reopened window on update error");
-                if(++errorFrames==3) {snapshot("error.png");press(530,324);}
-                return Status{"Update failed","Download failed. Check your connection and try again.",true};
-            },true,opts);
-            require(retry==Action::Retry,"Inline error retry");
+                if(!retried) {
+                    if(++errorFrames==3) {snapshot("error.png");press(530,324);}
+                    return Status{"Update failed","Download failed. Check your connection and try again.",true};
+                }
+                if(++errorFrames==6) press(692,24);
+                return Status{"Up to date","Ready"};
+            },true,opts,{},[&]{retried=true;});
+            require(retried && retry==Action::Quit,"Inline error retry");
+            int installTries=0;
+            std::thread retryInstall([&]{
+                SDL_Delay(400);
+                press(530,324);
+                SDL_Delay(500);
+                press(530,324);
+            });
+            auto installed=home([]{
+                return Status{"Update available","Engine",false,true,"0.0.1-alpha-5","0.0.1-alpha-6",100};
+            },true,opts,{},{},[&](Progress){
+                if(++installTries==1) throw std::runtime_error("Download failed. Check your connection and try again.");
+                return false;
+            });
+            retryInstall.join();
+            require(installTries==2 && installed==Action::Update && windowID()==initial,"Install retry stays in window");
             auto result=home([]{
                 SDL_Event enter{};
                 enter.type=SDL_EVENT_KEY_DOWN;
@@ -476,6 +567,7 @@ int main(int argc,char** argv) {
         auto index=root/configName;
         auto local=fs::exists(index)?Json::parse(readFile(index)):Json::object();
         auto plan=selectFiles(m,root,local);
+        if(!hasClient(root)) require(plan.size>0,"Missing client still plans an update");
         if(plan.missing) std::cerr<<"install\n";
         else if(plan.size) std::cerr<<"update\n";
         for(auto& [id,item]:plan.items.items()) std::cout<<id<<"\n";

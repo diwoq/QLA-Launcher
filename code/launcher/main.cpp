@@ -24,7 +24,7 @@ const string configName="launcher.json";
 Json readConfig(const fs::path& root) {
     auto file=root/configName;
     require(!linked(file),"Unexpected configuration link");
-    if(!fs::exists(file)) return Json::object();
+    if(!presentFile(file)) return Json::object();
     auto data=Json::parse(readFile(file,metadataLimit));
     require(data.is_object(),"Invalid launcher configuration");
     return data;
@@ -116,9 +116,14 @@ Plan selectFiles(const Json& manifest,const fs::path& root,const Json& local) {
             auto& meta=files.at(name);
             checkSize(meta);
             auto file=root/name;
-            require(!linked(file),"Unexpected link: "+name);
-            if(!fs::exists(file)) {changed=true; absent=true; continue;}
-            if(fs::file_size(file)==meta.at("size") && matches(readFile(file),meta)) continue;
+            std::error_code ec;
+            if(linked(file) && fs::exists(file,ec)) require(false,"Unexpected link: "+name);
+            if(!presentFile(file)) {changed=true; absent=true; continue;}
+            auto size=fs::file_size(file,ec);
+            if(ec || size!=meta.at("size").get<uintmax_t>()) {changed=true; continue;}
+            try {
+                if(matches(readFile(file),meta)) continue;
+            } catch(const std::exception&) {}
             // The file is in the folder, so a different checksum is an update.
             changed=true;
         }
@@ -150,7 +155,7 @@ void restartLauncher(const fs::path& root,const fs::path& stage,const vector<str
 #else
     require(image.size()>=64 && image.compare(0,4,"\177ELF")==0,"Invalid launcher image");
 #endif
-    vector<string> command{"--probe-update",stage.filename().string(),installerId()};
+    vector<string> command{"--probe-update",stage.filename().u8string(),installerId()};
     command.insert(command.end(),args.begin(),args.end());
     require(fs::create_directory(stage/"waiting"),"Cannot prepare launcher handoff");
     launch(root/launcher,command);
@@ -164,22 +169,34 @@ void restartLauncher(const fs::path& root,const fs::path& stage,const vector<str
     throw std::runtime_error("Updated launcher did not start");
 }
 
+bool samePath(const fs::path& a,const fs::path& b) {
+    std::error_code ec;
+    if(fs::equivalent(a,b,ec) && !ec) return true;
+    auto left=fs::canonical(a,ec);
+    if(ec) return false;
+    auto right=fs::canonical(b,ec);
+    return !ec && (left==right || (fs::equivalent(left,right,ec) && !ec));
+}
+
 bool resumeUpdate(const fs::path& root,const string& name,const string& parent={}) {
     if(!parent.empty() && !std::regex_match(parent,std::regex("[0-9]{1,10}"))) return false;
     if(!std::regex_match(name,std::regex("\\.qla-stage-[0-9]+"))) return false;
     auto stage=root/name;
-    if(!fs::is_directory(stage/"waiting") || fs::canonical(stage)!=stage ||
-       linked(stage/"waiting")) return false;
+    std::error_code ec;
+    if(!fs::is_directory(stage/"waiting",ec) || linked(stage) || linked(stage/"waiting")) return false;
+    auto realRoot=fs::canonical(root,ec);
+    if(ec) return false;
+    auto realStage=fs::canonical(stage,ec);
+    if(ec || !samePath(realStage.parent_path(),realRoot)) return false;
     fs::rename(stage/"waiting",stage/"ready");
     for(int i=0;i<750;i++) {
-        if(fs::is_directory(stage/"committed")) {
+        if(fs::is_directory(stage/"committed",ec)) {
             if(!parent.empty()) waitForInstaller(parent);
             // Windows can rename a running image but keeps it locked until exit.
             // Never recursively delete a path supplied on the command line.
-            std::error_code ec;
             auto old=stage/"old";
             for(int j=0;j<250 && fs::is_directory(old,ec);j++) {
-                if(fs::canonical(old,ec)!=old) break;
+                if(linked(old) || !samePath(old,stage/"old")) break;
                 fs::remove(old/launcher,ec);
                 fs::remove(old,ec);
                 if(!ec) break;
@@ -202,18 +219,28 @@ bool install(const Json& manifest,const Plan& plan,const fs::path& root,
 #ifndef QLA_TEST
     auto guard=lockInstall(root);
 #endif
+    std::error_code folderError;
+    if(!fs::is_directory(root/"baseq3",folderError)) fs::create_directories(root/"baseq3");
     auto stage=root/(".qla-stage-"+std::to_string(SDL_GetPerformanceCounter()));
     require(fs::create_directory(stage),"Cannot create staging directory");
     fs::create_directory(stage/"baseq3");
     vector<string> names,backed,applied;
     auto backup=stage/"old";
-    bool restart=plan.items.contains("launcher") && !self.empty() &&
-        fs::exists(root/launcher) && fs::equivalent(self,root/launcher);
+    bool restart=false;
+    if(plan.items.contains("launcher") && !self.empty() && presentFile(root/launcher)) {
+        std::error_code ec;
+        restart=fs::equivalent(self,root/launcher,ec) && !ec;
+    }
     fs::create_directories(backup/"baseq3");
     try {
         for(auto& [id,item]:plan.items.items()) {
             string data;
-            if(id=="launcher" && fs::is_regular_file(self)) data=readFile(self);
+            if(id=="launcher") {
+                try {
+                    if(presentFile(self)) data=readFile(self);
+                    else if(presentFile(root/launcher)) data=readFile(root/launcher);
+                } catch(const std::exception&) { data.clear(); }
+            }
             if(!matches(data,item)) {
                 string asset=item.at("asset");
                 require(std::regex_match(asset,std::regex("[a-zA-Z0-9_-][a-zA-Z0-9_.-]*")),"Invalid asset");
@@ -254,8 +281,11 @@ bool install(const Json& manifest,const Plan& plan,const fs::path& root,
         for(auto& name:names) {
             auto dest=root/name;
             require(!linked(dest),"Unsafe destination");
-            if(fs::exists(dest)) {
-                require(fs::is_regular_file(dest),"Unsafe destination");
+            fs::create_directories(dest.parent_path());
+            std::error_code destError;
+            if(presentFile(dest) || (fs::exists(dest,destError) && !destError)) {
+                require(presentFile(dest),"Unsafe destination");
+                fs::create_directories((backup/name).parent_path());
                 fs::rename(dest,backup/name);
                 backed.push_back(name);
             }
@@ -357,19 +387,23 @@ void saveOptions(const Options& opts) {
 void attachLauncher(const Options& opts,const fs::path& self) {
     auto dest=opts.root/launcher;
     require(fs::is_regular_file(opts.root/"baseq3/pak00.pk3") && !linked(dest),"Invalid installation");
-    if(!fs::exists(dest)) {
+    std::error_code exists;
+    if(!fs::exists(dest,exists) || exists) {
         auto temp=opts.root/(launcher+".tmp-"+std::to_string(SDL_GetPerformanceCounter()));
         require(fs::copy_file(self,temp),"Cannot copy launcher");
         try {
             require(sha(readFile(temp))==sha(readFile(self)),"Launcher copy failed");
-            require(!fs::exists(dest),"Another launcher is installed");
+            require(!fs::exists(dest,exists) || exists,"Another launcher is installed");
             fs::rename(temp,dest);
         } catch(...) {
             fs::remove(temp);
             throw;
         }
         fs::remove(temp);
-    } else require(fs::equivalent(dest,self),"Another launcher is installed");
+    } else {
+        std::error_code same;
+        require(fs::equivalent(dest,self,same) && !same,"Another launcher is installed");
+    }
     saveOptions(opts);
 }
 
@@ -410,7 +444,8 @@ bool forwardLauncher(const fs::path& root,const fs::path& self,const vector<stri
                      const std::function<bool(const fs::path&,const string&,const string&)>& confirm,
                      const std::function<void(const fs::path&,const vector<string>&)>& start) {
     auto dest=root/launcher;
-    if(root.empty() || !safeClient(dest) || fs::equivalent(self,dest)) return false;
+    std::error_code same;
+    if(root.empty() || !safeClient(dest) || (fs::equivalent(self,dest,same) && !same)) return false;
     auto current=readFile(dest), incoming=readFile(self);
     if(current==incoming) {
         start(dest,args);
@@ -422,6 +457,7 @@ bool forwardLauncher(const fs::path& root,const fs::path& self,const vector<stri
     require(incoming.find(buildMarker)!=string::npos,"Cannot verify launcher build");
     if(!installed.empty() && installed>=build) {
         notify("The installed launcher is already up to date.");
+        start(dest,args);
         return true;
     }
     if(!confirm(dest,installed,build)) return true;
@@ -460,10 +496,17 @@ bool forwardLauncher(const fs::path& root,const fs::path& self,const vector<stri
 int main(int argc,char** argv) {
     bool probe=argc>=4 && string(argv[1])=="--probe-update";
     try {
-        auto dir=fs::canonical(fs::u8path(SDL_GetBasePath()));
-        if(probe) return hasClient(dir) && resumeUpdate(dir,argv[2],argv[3])?0:1;
-        // Archive viewers may use an unrelated working directory or a relative argv[0].
-        auto self=fs::canonical(dir/fs::u8path(argv[0]).filename());
+        auto basePath=SDL_GetBasePath();
+        require(basePath,"Cannot find launcher directory");
+        auto dir=fs::canonical(fs::u8path(basePath));
+        fs::path exeName=launcher;
+        if(argc>0 && argv[0] && argv[0][0]) {
+            auto name=fs::u8path(argv[0]).filename();
+            if(!name.empty()) exeName=name;
+        }
+        auto selfPath=dir/exeName;
+        if(!presentFile(selfPath)) selfPath=dir/launcher;
+        auto self=fs::canonical(selfPath);
         Options opts;
         if(argc==2 && string(argv[1])=="--font-license") {
             extern void fontInfo();
@@ -476,25 +519,34 @@ int main(int argc,char** argv) {
             setupDialog(opts);
             return 0;
         }
-        bool resumed=argc>=3 && string(argv[1])=="--resume-update";
+        bool resumed=probe || (argc>=3 && string(argv[1])=="--resume-update");
         opts.root=preferredRoot(dir,{});
         if(opts.root.empty() && !resumed) opts.root=preferredRoot(dir,steamPaths());
-        vector<string> original(argv+1,argv+argc);
+        if(opts.root.empty() && presentFile(dir/launcher)) opts.root=dir;
+        int first=probe?4:resumed?3:1;
+        vector<string> original;
+        for(int i=first;i<argc;i++) original.push_back(argv[i]);
         auto forward=[&]{
             return forwardLauncher(opts.root,self,original,confirmUpgrade,launch);
         };
+        if(resumed) {
+            auto handoff=opts.root.empty()?dir:opts.root;
+            if(!presentFile(handoff/launcher) && presentFile(dir/launcher)) handoff=dir;
+            require(resumeUpdate(handoff,argv[2],probe?argv[3]:""),"Updated launcher did not start");
+        }
         if(!resumed && forward()) return 0;
-        bool configured=!opts.root.empty() && fs::is_regular_file(opts.root/launcher) &&
-            fs::is_regular_file(opts.root/configName);
-        const bool offline=!hasClient(opts.root) && fs::is_regular_file(dir/"manifest.json") &&
-            fs::is_regular_file(dir/"manifest.json.sig");
+        bool configured=!opts.root.empty() && presentFile(opts.root/launcher) &&
+            presentFile(opts.root/configName);
+        const bool offline=!hasClient(opts.root) && presentFile(dir/"manifest.json") &&
+            presentFile(dir/"manifest.json.sig");
         if(!configured && !resumed) {
             if(!setupDialog(opts)) return 0;
             opts.root=fs::canonical(opts.root);
             if(forward()) return 0;
             if(!offline || hasClient(opts.root)) {
                 attachLauncher(opts,self);
-                if(!fs::equivalent(self,opts.root/launcher)) {
+                std::error_code ec;
+                if(!fs::equivalent(self,opts.root/launcher,ec) || ec) {
                     launch(opts.root/launcher,original);
                     return 0;
                 }
@@ -505,7 +557,6 @@ int main(int argc,char** argv) {
         bool packsOffered=false;
         vector<string> args;
         string renderer;
-        int first=resumed?3:1;
         if(argc>=first+2 && string(argv[first])=="--renderer"){
             renderer=argv[first+1];
             first+=2;
@@ -519,44 +570,45 @@ int main(int argc,char** argv) {
                 auto server=opts.launchServer?*opts.launchServer:
                     servers::identify(requestedServer(opts.root,args),std::chrono::milliseconds(1500));
                 opts.launchServer.reset();
-                launch(client,servers::connectArguments(server));
+                auto address=servers::connectArguments(server).back();
+                if(gameAlive() || gameLocked()) {
+                    try {
+                        require(gameConnect(address),"The running game did not accept the server address");
+                    } catch(const std::exception&) {
+                        require(gameAlive(),"Close QLA or update the client to switch servers");
+                        throw;
+                    }
+                } else launch(client,servers::connectArguments(server));
                 try { recordServerLaunch(opts.root,server); }
                 catch(const std::exception& e){ SDL_Log("Could not save server history: %s",e.what()); }
+            } else if(gameAlive() || gameLocked()) {
+                // Keep the current client and only bring its window forward.
             } else launch(client,args);
             focusClient(client);
         };
         std::function<bool(Progress)> installUpdate;
         std::function<void()> restartCheck;
         auto home=[&](const std::function<Status()>& poll,bool playable,Options& options){
-            if(!playable || !args.empty()) return ::home(poll,playable,options,play);
+            if(!playable || !args.empty()) return ::home(poll,playable,options,play,restartCheck,installUpdate);
             return browserHome(poll,false,options,args,play,installUpdate,restartCheck);
         };
         if(configured && !linked(opts.root/configName)) {
             try {loadSettings(opts);}
             catch(const std::exception&) {opts.automatic=false;}
-            if(!fs::is_regular_file(opts.root/"baseq3/pak00.pk3")) opts.automatic=false;
+            if(!presentFile(opts.root/"baseq3/pak00.pk3")) opts.automatic=false;
         }
         auto index=opts.root/configName;
         require(!linked(index) && !linked(opts.root/"baseq3"),"Unexpected link");
         Json manifest,local;
         Plan plan;
         string installed=existing?clientVersion(opts.root):"None";
-        if(existing && fs::is_regular_file(index)) {
+        if(existing && presentFile(index)) {
             try {
                 auto record=Json::parse(readFile(index,metadataLimit));
                 installed=record.value("version",installed);
             } catch(const std::exception&) {} // Keep the executable version for offline play.
         }
         Status status;
-        auto ready=[&](const string& version,bool first) {
-            Status done{first?"Installed":"Update installed","Ready to play",false,false,version,version};
-            home([&]{return done;},true,opts);
-        };
-        if(resumed) {
-            if(!existing || !resumeUpdate(dir,argv[2])) return 1;
-            ready(installed,false);
-            return 0;
-        }
         string launcherPath;
         bool installedFresh=false;
         std::future<Status> job;
@@ -579,7 +631,7 @@ int main(int argc,char** argv) {
             }
             if(existing) {
                 installed=clientVersion(opts.root);
-                if(fs::is_regular_file(index)) {
+                if(presentFile(index)) {
                     try {
                         auto record=Json::parse(readFile(index,metadataLimit));
                         installed=record.value("version",installed);
@@ -597,7 +649,9 @@ int main(int argc,char** argv) {
                 }
                 try {
                     manifest=verified(raw,sig,QLA_PUBLIC_KEY);
-                    auto image=readFile(self);
+                    string image;
+                    try { image=readFile(self); }
+                    catch(const std::exception&) { image=readFile(opts.root/launcher); }
                     launcherPath=selectLauncher(manifest,image,nullptr);
                     if(!offline) {
                         try {
@@ -668,52 +722,22 @@ int main(int argc,char** argv) {
             if(action==Action::Quit) return 0;
             if(action==Action::Play) return 0;
             if(action!=Action::Update) continue;
-            installedFresh=status.fresh;
-            string path=base+"download/v"+manifest["version"].get<string>()+"/";
-            string failure;
-            bool complete=false;
-            try {
-                complete=transfer([&](Progress progress){
-                    install(manifest,plan,opts.root,self,[&](string name,size_t size,Progress p){
-                        if(offline) {
-                            auto bytes=readFile(dir/name,size);
-                            p(bytes.size());
-                            return bytes;
-                        }
-                        if(!launcherPath.empty() && name==manifest.at("platforms").at(target).at("launcher").at("asset"))
-                            return download(launcherPath+name,size,p);
-                        return download(path+name,size,p);
-                    },progress,original);
-                },plan.size,status,opts);
-            } catch(const CloseLauncher&) {
+            existing=hasClient(opts.root);
+            if(presentFile(index)) {
+                try {
+                    auto record=Json::parse(readFile(index,metadataLimit));
+                    installed=record.value("version",existing?clientVersion(opts.root):"None");
+                } catch(const std::exception&) { installed=existing?clientVersion(opts.root):"None"; }
+            } else installed=existing?clientVersion(opts.root):"None";
+            if(!configured) saveOptions(opts);
+            configured=true;
+            packsOffered=false;
+            auto dest=opts.root/launcher;
+            std::error_code ec;
+            if(safeClient(dest) && (!fs::equivalent(self,dest,ec) || ec)) {
+                launch(dest,original);
                 return 0;
-            } catch(const std::exception& e) {
-                failure=e.what();
             }
-            if(complete) {
-                existing=hasClient(opts.root);
-                require(existing,"Client not installed");
-                if(fs::is_regular_file(index)) {
-                    try {
-                        auto record=Json::parse(readFile(index,metadataLimit));
-                        installed=record.value("version",clientVersion(opts.root));
-                    } catch(const std::exception&) { installed=clientVersion(opts.root); }
-                } else installed=clientVersion(opts.root);
-                if(!configured) saveOptions(opts);
-                configured=true;
-                packsOffered=false;
-                auto dest=opts.root/launcher;
-                if(safeClient(dest) && !fs::equivalent(self,dest)) {
-                    launch(dest,original);
-                    return 0;
-                }
-                continue;
-            }
-            auto retry=home([&]{return Status{failure.empty()?"Update cancelled":installedFresh?"Installation failed":"Update failed",
-                failure.empty()?"No files were changed":failure,true,false,
-                installed,status.available};},existing,opts);
-            if(retry==Action::Play) return 0;
-            if(retry!=Action::Retry) return 0;
         }
     } catch(const std::exception& e) {
         if(!probe) {

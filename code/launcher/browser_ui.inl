@@ -171,7 +171,11 @@ Action browserHome(const std::function<Status()>& poll,bool preview,Options& opt
     using namespace servers;
     auto& compact=screen();
     SDL_HideWindow(compact.window);
-    struct Restore {SDL_Window* win; ~Restore(){SDL_ShowWindow(win);SDL_RaiseWindow(win);}} restore{compact.window};
+    struct Restore {
+        SDL_Window* win;
+        bool show=true;
+        ~Restore(){if(show){SDL_ShowWindow(win);SDL_RaiseWindow(win);}}
+    } restore{compact.window};
     Window w(true);
     Shots shots(opts.root);
     ServerModel model;
@@ -264,10 +268,22 @@ Action browserHome(const std::function<Status()>& poll,bool preview,Options& opt
     };
     auto connect=[&](const string& id) {
         auto ep=savedTarget(id).endpoint;
-        startLaunch({"--connect",ep.ip+":"+std::to_string(ep.port)},ep);
+        vector<string> next{"--connect",ep.ip+":"+std::to_string(ep.port)};
+        auto found=model.entries.find(id);
+        if(found!=model.entries.end() && found->second.last) {
+            if(!launching.empty() || preview || updating) return;
+            launching=next.back();
+            pendingArgs=next;
+            opts.launchServer=*found->second.last;
+            args=pendingArgs;
+            return;
+        }
+        startLaunch(std::move(next),ep);
     };
     SDL_Cursor* grabCursor=SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_MOVE);
+    SDL_Cursor* pointerCursor=SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_POINTER);
     SDL_Cursor* arrowCursor=SDL_GetDefaultCursor();
+    bool linkHover=false;
     int white=0xf0f0f0,muted=0xa3a3a3,line=0x333333,panel=0x1a1a1a,bg=0x111111;
     int fieldFill=0x161616,hoverFill=0x222222,selectedFill=0x2a2a2a,buttonFill=0x1a1a1a,buttonHover=0x222222;
     int buttonBorder=0x333333,onFill=0x2a2a2a,onHover=0x333333,onBorder=0x6e6e6e,onBorderHover=0x8a8a8a;
@@ -770,13 +786,26 @@ Action browserHome(const std::function<Status()>& poll,bool preview,Options& opt
             try {
                 bool restarted=updateJob.get();
                 updating=false;
-                if(restarted || closing) return Action::Quit;
+                if(restarted || closing) {
+                    restore.show=false;
+                    SDL_HideWindow(w.window);
+                    SDL_HideWindow(compact.window);
+                    return Action::Quit;
+                }
                 if(recheck) recheck();
             } catch(const CloseLauncher&) {
+                restore.show=false;
+                SDL_HideWindow(w.window);
+                SDL_HideWindow(compact.window);
                 return Action::Quit;
             } catch(const std::exception& e) {
                 updating=false;
-                if(closing) return Action::Quit;
+                if(closing) {
+                    restore.show=false;
+                    SDL_HideWindow(w.window);
+                    SDL_HideWindow(compact.window);
+                    return Action::Quit;
+                }
                 updateError=updateCancel?"Update cancelled":e.what();
             }
         }
@@ -818,7 +847,12 @@ Action browserHome(const std::function<Status()>& poll,bool preview,Options& opt
             if(e.type==SDL_EVENT_QUIT || (e.type==SDL_EVENT_WINDOW_CLOSE_REQUESTED && e.window.windowID==SDL_GetWindowID(w.window))) {
                 save();
                 if(updating){updateCancel=true;closing=true;}
-                else return Action::Quit;
+                else {
+                    restore.show=false;
+                    SDL_HideWindow(w.window);
+                    SDL_HideWindow(compact.window);
+                    return Action::Quit;
+                }
             }
             if(e.type==SDL_EVENT_MOUSE_WHEEL){
                 int dy=e.wheel.integer_y?e.wheel.integer_y:int(e.wheel.y);
@@ -829,7 +863,7 @@ Action browserHome(const std::function<Status()>& poll,bool preview,Options& opt
                 w.enter=true;mouseClicks=e.button.clicks;
                 if(e.button.clicks==2 && e.button.y<47) {
                     int x=int(e.button.x);
-                    if((x<172 || (x>=525 && x<W-419)) && x<W-122) {
+                    if((x<172 || (x>=587 && x<W-419)) && x<W-122) {
                         if(SDL_GetWindowFlags(w.window)&SDL_WINDOW_MAXIMIZED) SDL_RestoreWindow(w.window);
                         else SDL_MaximizeWindow(w.window);
                         w.enter=false;
@@ -987,17 +1021,19 @@ Action browserHome(const std::function<Status()>& poll,bool preview,Options& opt
             SDL_FlashWindow(w.window,SDL_FLASH_BRIEFLY);
         }
         applyTheme();
+        linkHover=false;
         SDL_SetRenderDrawBlendMode(w.r,SDL_BLENDMODE_NONE);
         SDL_SetRenderDrawColor(w.r,0,0,0,0);
         SDL_RenderClear(w.r);
         box(0,0,W,H,bg);
         box(0,0,W,47,panel);
-        const char* tabs[]={"Home","Servers","Favorites","History","Settings","Changelog"};
+        const char* tabs[]={"Home","Servers","Favorites","History","Settings","Changelog","About"};
         w.drawMark(10,8,white);
         w.text(48,31,tabs[page],white,22);
         int pos=172;
-        for(int i=0;i<5;i++){
-            int len=std::array<int,5>{59,70,80,68,76}[i];
+        for(int n=0;n<6;n++){
+            int i=n<5?n:6;
+            int len=std::array<int,6>{59,70,80,68,76,62}[n];
             bool hover=w.hit(pos,0,len,46);
             if(page==i || hover){
                 int fill=page==i?selectedFill:tabHover;
@@ -1503,6 +1539,44 @@ Action browserHome(const std::function<Status()>& poll,bool preview,Options& opt
                     if(button(right+rightW-78,sy+5,62,"Auto",!p.thresholds.count(id))){p.thresholds.erase(id);dirty=true;}
                 }
             }
+        } else if(page==6){
+            auto githubIcon=[&](int x,int y,int c){
+                w.mask(x,y,16,16,-510,c,[](float u,float v){
+                    auto disk=[&](float cx,float cy,float r){return r-std::hypot(u-cx,v-cy);};
+                    auto ear=[&](float tipX,float tipY,float baseX,float baseY){
+                        float dx=baseX-tipX,dy=baseY-tipY;
+                        float t=std::clamp(((u-tipX)*dx+(v-tipY)*dy)/(dx*dx+dy*dy),0.f,1.f);
+                        float px=tipX+dx*t,py=tipY+dy*t;
+                        float width=1.1f+1.5f*t;
+                        return width-std::hypot(u-px,v-py);
+                    };
+                    float head=disk(8.f,8.5f,5.1f);
+                    float leftEar=ear(3.4f,2.2f,5.6f,6.2f);
+                    float rightEar=ear(12.6f,2.2f,10.4f,6.2f);
+                    float tail=disk(13.1f,12.8f,1.7f);
+                    float chin=disk(8.f,12.2f,3.2f);
+                    return std::clamp(std::max({head,leftEar,rightEar,tail,chin})+0.55f,0.f,1.f);
+                });
+            };
+            auto aboutRow=[&](int y,const char* name,string version,const char* url){
+                if(version.empty()) version="-";
+                label(24,y,name,140,muted,14);
+                label(172,y,version,140,white,14);
+                int textW=w.measure("Github",14);
+                int linkX=328, iconY=y-14;
+                bool over=w.hit(linkX,y-20,22+textW,26);
+                if(over) linkHover=true;
+                githubIcon(linkX,iconY,over?white:muted);
+                w.text(linkX+22,y,"Github",over?white:muted,14);
+                if(over) box(linkX+22,y+3,textW,1,white);
+                if(over && w.click){SDL_OpenURL(url);w.click=false;}
+            };
+            aboutRow(top+36,"Launcher version",launcherVersion,"https://github.com/diwoq/QLA-Launcher");
+            aboutRow(top+68,"Game version",status.installed,"https://github.com/diwoq/Quake-Live-Arena");
+            if(status.update && !status.available.empty() && status.available!="-"){
+                label(24,top+108,"New version",140,muted,14);
+                label(172,top+108,status.available,W-196,white,14);
+            }
         } else {
             loadEngineLog();
             w.text(24,top+30,"Changelog",white,23);
@@ -1510,7 +1584,9 @@ Action browserHome(const std::function<Status()>& poll,bool preview,Options& opt
             if(button(118,top+54,110,"Launcher",logTab==1)){if(!logTab){logTab=1;scroll=0;logSelRow0=-1;}}
             if(button(W-210,top+54,186,"Open release notes"))
                 SDL_OpenURL(logTab?"https://github.com/diwoq/QLA-Launcher/releases":"https://github.com/diwoq/Quake-Live-Arena/releases");
-            w.text(24,top+112,logTab?"Launcher   /   1.0.2":"QLA   /   "+status.installed+"   /   "+status.available,white,16);
+            w.text(24,top+112,logTab?string("Launcher   /   ")+launcherVersion:
+                status.update && !status.available.empty() && status.available!="-"?"QLA   /   "+status.available:
+                "QLA   /   "+status.installed,white,16);
             string markdown=preview?(logTab?launcherChangelog:"## 0.0.1-alpha-12\n\n- Restored +wstats\n- Spectator HUD fix"):
                 logTab?launcherChangelog:engineLog;
             struct LogRow {string text; int size; int color; int block=-1;};
@@ -1636,7 +1712,12 @@ Action browserHome(const std::function<Status()>& poll,bool preview,Options& opt
                 closing?"Cancelling":updatePaused?"Paused":installing?"Installing":pct==100?"Verifying files":
                 updateStatus.fresh?"Downloading":"Updating";
             label(16,H-62,heading,160,white,16);
-            label(176,H-62,!updateError.empty()?updateError:updateStatus.detail,W-280,muted,13);
+            string gameVersion=!status.available.empty() && status.available!="-"?status.available:
+                status.installed.empty()?"-":status.installed;
+            int verW=std::min(260,std::max(72,w.measure(gameVersion,13)+4));
+            int verX=W-76-verW;
+            label(176,H-62,!updateError.empty()?updateError:updateStatus.detail,std::max(40,verX-184),muted,13);
+            label(verX,H-62,gameVersion,verW,muted,13);
             if(updateError.empty()){
                 double rate=updateActive?bytes*1000./updateActive:0;
                 char remaining[48]="--:--";
@@ -1658,7 +1739,10 @@ Action browserHome(const std::function<Status()>& poll,bool preview,Options& opt
                 }
             } else if(button(W-106,H-46,90,"Retry",false,true,true)){
                 updateError.clear();
-                if(recheck) recheck();
+                if(updateStatus.update) {
+                    save();
+                    if(!beginUpdate(updateStatus) && recheck) recheck();
+                } else if(recheck) recheck();
             }
             box(0,H-8,W,8,track);
             int filled=(W*std::clamp(pct,0,100))/100;
@@ -1666,15 +1750,22 @@ Action browserHome(const std::function<Status()>& poll,bool preview,Options& opt
         } else {
         box(0,H-48,W,48,panel);
         if(button(16,H-39,117,status.update?"What's new":"Changelog")) {page=5;logTab=0;focus(0);}
-        label(148,H-19,hovering?"Refresh servers (F5)":note.empty()?status.title:note,W-530,muted,13);
-        label(W-370,H-19,std::to_string(model.entries.size())+" servers",120,muted,13);
+        int actionLeft=(status.update || status.error)?W-230:W-110;
+        int serversX=actionLeft-128;
+        if(status.update && !status.available.empty() && status.available!="-"){
+            int verW=std::min(220,std::max(72,w.measure(status.available,13)+4));
+            int verX=actionLeft-12-verW;
+            serversX=verX-128;
+            label(verX,H-19,status.available,verW,white,13);
+        }
+        label(148,H-19,hovering?"Refresh servers (F5)":note.empty()?status.title:note,std::max(40,serversX-156),muted,13);
+        label(serversX,H-19,std::to_string(model.entries.size())+" servers",120,muted,13);
         if(button(W-110,H-39,94,"Play",false,true,true) && launching.empty() && !updating && !closing){save();launching="play";}
         if(status.update && button(W-230,H-39,110,"Update",false,true,true)){
             save();
             if(!beginUpdate(status)) return Action::Update;
         }
-        if(status.error && button(W-230,H-39,110,"Retry",false,true,true)){save();return Action::Retry;}
-        if(!status.error && !status.update) label(W-280,H-19,status.installed,158,muted,13);
+        if(status.error && button(W-230,H-39,110,"Retry",false,true,true)){save();if(recheck) recheck();}
         }
         if(preview && page==1 && SDL_getenv("QLA_MENU_PREVIEW")){
             context=selected;menuX=258;menuY=148;
@@ -1895,18 +1986,17 @@ Action browserHome(const std::function<Status()>& poll,bool preview,Options& opt
         }
         if(!args.empty() || launching=="play"){
             save();
-            w.shade(W,H);
-            w.punchCorners(W,H,(SDL_GetWindowFlags(w.window)&SDL_WINDOW_MAXIMIZED)?0:12);
-            w.frameBorder(W,H,(SDL_GetWindowFlags(w.window)&SDL_WINDOW_MAXIMIZED)?0:12,line);
-            SDL_RenderPresent(w.r);
-            if(onStart) onStart();
+            w.playSplash(W,H,onStart);
+            restore.show=false;
+            SDL_HideWindow(compact.window);
             return Action::Play;
         }
         if(!launching.empty()) w.shade(W,H);
         if(w.click) focus(0);
         if(!(SDL_GetMouseState(nullptr,nullptr)&SDL_BUTTON_LMASK)){drag.clear();barDrag.clear();}
-        if(drag.empty()) SDL_SetCursor(arrowCursor);
-        else if(grabCursor) SDL_SetCursor(grabCursor);
+        if(!drag.empty() && grabCursor) SDL_SetCursor(grabCursor);
+        else if(linkHover && pointerCursor) SDL_SetCursor(pointerCursor);
+        else SDL_SetCursor(arrowCursor);
         if(dirty && !edit) {
             for(auto& item:model.entries){
                 auto& row=item.second;
@@ -1927,7 +2017,7 @@ Action browserHome(const std::function<Status()>& poll,bool preview,Options& opt
                 auto frame=SDL_RenderReadPixels(w.r,nullptr);
                 require(frame && SDL_SavePNG(frame,("browser-"+std::to_string(page)+".png").c_str()),"Preview failed");
                 SDL_DestroySurface(frame);
-                if(++page>5) return Action::Quit;
+                if(++page>6) return Action::Quit;
             }
         }
         w.punchCorners(W,H,(SDL_GetWindowFlags(w.window)&SDL_WINDOW_MAXIMIZED)?0:12);

@@ -30,7 +30,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          version=$(sed -n 's/.*Launcher \([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' code/launcher/ui.cpp | head -n 1)
+          version=$(sed -n 's/.*launcherVersion\[\]="\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)".*/\1/p' code/launcher/launcher.h | head -n 1)
           serial=$(sed -n 's/.*launcherSerial=\([0-9][0-9]*\);.*/\1/p' code/launcher/main.cpp | head -n 1)
           if [[ -z "$version" || -z "$serial" ]]; then
             echo "::error::Launcher version or serial is missing"

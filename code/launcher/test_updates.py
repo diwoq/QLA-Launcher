@@ -70,6 +70,17 @@ with tempfile.TemporaryDirectory() as tmp:
 
     assert not (manual/'.qla').exists()
     release(1)
+    bare = base/"launcher only"
+    (bare/"baseq3").mkdir(parents=True)
+    bare_run = subprocess.run([exe, feed, bare],capture_output=True, timeout=40)
+    assert not bare_run.returncode, bare_run
+    assert "launcher" in bare_run.stdout.decode().split(), bare_run
+    assert (bare/binary_name).is_file()
+    missing = base/"missing baseq3"
+    missing.mkdir()
+    missing_run = subprocess.run([exe, feed, missing],capture_output=True, timeout=40)
+    assert not missing_run.returncode, missing_run
+    assert (missing/"baseq3").is_dir()
     partial = base/"partial"
     (partial/"baseq3").mkdir(parents=True)
     (partial/"baseq3/pak00.pk3").write_bytes(b"untouched")

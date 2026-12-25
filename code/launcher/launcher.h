@@ -52,6 +52,7 @@ inline const string arch="x86_64";
 #ifndef _WIN32
 inline const string suffix="."+arch;
 #endif
+inline constexpr const char launcherVersion[]="1.0.2";
 string sha(const string&);
 string download(const string&, size_t, Progress);
 string quakeListPage();
@@ -69,6 +70,9 @@ string clientVersion(const fs::path&);
 void shortcut(const fs::path&);
 void launch(const fs::path&, const vector<string>&);
 void focusClient(const fs::path&);
+bool gameAlive();
+bool gameLocked();
+bool gameConnect(const string& address);
 struct Options {
     fs::path root;
     bool vulkan=true, desktop=true, automatic=false, viaLauncher=true;
@@ -92,17 +96,24 @@ struct Status {
     }
 };
 Action home(const std::function<Status()>& poll,bool playable,Options&,
-            const std::function<void()>& start={});
+            const std::function<void()>& start={},
+            const std::function<void()>& recheck={},
+            const std::function<bool(Progress)>& install={});
 Action browserHome(const std::function<Status()>&,bool,Options&,vector<string>&,
                    const std::function<void()>& start={},
                    const std::function<bool(Progress)>& install={},
                    const std::function<void()>& recheck={});
 inline bool safeClient(const fs::path& file) {
-    return fs::is_regular_file(file) && !linked(file);
+    std::error_code ec;
+    return fs::is_regular_file(file,ec) && !ec && !linked(file);
 }
 inline bool hasClient(const fs::path& dir) {
     return !dir.empty() && (safeClient(dir/("qla"+suffix)) ||
         safeClient(dir/("qla-vulkan"+suffix)));
+}
+inline bool presentFile(const fs::path& file) {
+    std::error_code ec;
+    return fs::is_regular_file(file,ec) && !ec;
 }
 bool setupDialog(Options&);
 enum class ImportResult { Done, Skipped, Closed };

@@ -68,13 +68,13 @@ struct Window {
             window=SDL_CreateWindow("QLA Launcher",1080,640,SDL_WINDOW_RESIZABLE|SDL_WINDOW_BORDERLESS|SDL_WINDOW_TRANSPARENT);
             if(!window) window=SDL_CreateWindow("QLA Launcher",1080,640,SDL_WINDOW_RESIZABLE|SDL_WINDOW_BORDERLESS);
             require(window,SDL_GetError());
-            SDL_SetWindowMinimumSize(window,960,560);
+            SDL_SetWindowMinimumSize(window,1040,560);
             QLA_SetWindowIcon(window);
             SDL_SetWindowHitTest(window,[](SDL_Window* win,const SDL_Point* p,void*){
                 int W=0,H=0;
                 SDL_GetWindowSize(win,&W,&H);
                 bool maximized=SDL_GetWindowFlags(win)&SDL_WINDOW_MAXIMIZED;
-                constexpr int edge=6, bar=47, tabs=172, tabsEnd=525, chrome=122, actions=419;
+                constexpr int edge=6, bar=47, tabs=172, tabsEnd=587, chrome=122, actions=419;
                 if(!maximized) {
                     bool left=p->x<edge, right=p->x>=W-edge, top=p->y<edge, bottom=p->y>=H-edge;
                     if(top && left) return SDL_HITTEST_RESIZE_TOPLEFT;
@@ -316,6 +316,7 @@ struct Window {
                     g.texture=SDL_CreateTextureFromSurface(r,s);
                     SDL_DestroySurface(s);
                     stbtt_FreeBitmap(pixels,nullptr);
+                    if(g.texture) SDL_SetTextureScaleMode(g.texture,SDL_SCALEMODE_LINEAR);
                 }
             }
             if(g.texture) {
@@ -429,7 +430,7 @@ struct Window {
         rect(0,0,width,header,0,0x1a1a1a);
         drawMark(12,8,0xf0f0f0);
         text(50,32,"QLA",0xf0f0f0,20);
-        text(98,31,wizard?"Install":"Launcher 1.0.2",0xa3a3a3,13);
+        text(98,31,wizard?"Install":"Launcher "+string(launcherVersion),0xa3a3a3,13);
         if(wizard) {
             rect(0,header,rail,height-header,0,0x161616);
             rect(rail,header,1,height-header,0,0x333333);
@@ -458,21 +459,72 @@ struct Window {
         SDL_BlendMode previous=SDL_BLENDMODE_NONE;
         SDL_GetRenderDrawBlendMode(r,&previous);
         SDL_SetRenderDrawBlendMode(r,SDL_BLENDMODE_BLEND);
-        SDL_SetRenderDrawColor(r,0,0,0,128);
+        SDL_SetRenderDrawColor(r,8,8,10,196);
         SDL_FRect all{0,0,float(W),float(H)};
         SDL_RenderFillRect(r,&all);
-        int cx=W/2, cy=H/2-10;
-        Uint64 tick=SDL_GetTicks()/80;
-        for(int i=0;i<8;++i) {
-            float angle=float((tick+i)%8)*0.785398f;
-            int x=cx+int(std::cos(angle)*16), y=cy+int(std::sin(angle)*16);
-            int shade=80+i*20;
-            SDL_SetRenderDrawColor(r,shade,shade,shade,255);
-            SDL_FRect dot{float(x-2),float(y-2),5,5};
-            SDL_RenderFillRect(r,&dot);
+        int cx=W/2, cy=H/2-18;
+        float spin=float(SDL_GetTicks()%1400)/1400.f*6.283185f;
+        float pulse=0.55f+0.45f*std::sin(float(SDL_GetTicks())/280.f);
+        mask(cx-34,cy-34,68,68,-2100,0x2a2a2e,[](float px,float py){
+            float d=std::abs(std::hypot(px-34.f,py-34.f)-26.f);
+            return std::clamp(1.6f-d,0.f,1.f)*0.55f;
+        });
+        auto& dot=masks[{8,8,-2101}];
+        if(!dot) {
+            vector<Uint32> pixels(64);
+            for(int j=0;j<8;j++) for(int i=0;i<8;i++) {
+                Uint32 alpha=Uint32(255*std::clamp(1.35f-std::hypot(i+.5f-4.f,j+.5f-4.f),0.f,1.f)+.5f);
+                pixels[j*8+i]=0xffffffu|(alpha<<24);
+            }
+            auto surface=SDL_CreateSurfaceFrom(8,8,SDL_PIXELFORMAT_ARGB8888,pixels.data(),32);
+            require(surface,SDL_GetError());
+            dot=SDL_CreateTextureFromSurface(r,surface);
+            SDL_DestroySurface(surface);
+            require(dot,SDL_GetError());
+            SDL_SetTextureBlendMode(dot,SDL_BLENDMODE_BLEND);
+            SDL_SetTextureScaleMode(dot,SDL_SCALEMODE_LINEAR);
         }
-        text(cx-36,cy+36,"Starting...",0xeeeeef,14);
+        for(int i=0;i<28;++i) {
+            float t=float(i)/28.f;
+            float angle=spin-t*4.6f;
+            float fade=(1.f-t)*(1.f-t);
+            int x=cx+int(std::round(std::cos(angle)*26.f));
+            int y=cy+int(std::round(std::sin(angle)*26.f));
+            int glow=int(90+165*fade);
+            SDL_SetTextureColorMod(dot,Uint8(glow),Uint8(glow),Uint8(glow));
+            SDL_SetTextureAlphaMod(dot,Uint8(255*fade));
+            SDL_FRect dst{float(x-4),float(y-4),8,8};
+            SDL_RenderTexture(r,dot,nullptr,&dst);
+        }
+        SDL_SetTextureAlphaMod(dot,255);
+        int core=int(180+50*pulse);
+        mask(cx-7,cy-7,14,14,-2102,(core<<16)|(core<<8)|core,[](float px,float py){
+            return std::clamp(1.2f-std::hypot(px-7.f,py-7.f),0.f,1.f);
+        });
+        const char* caption="Starting QLA";
+        int tw=measure(caption,18);
+        text(cx-tw/2,cy+58,caption,0xf4f4f5,18);
         SDL_SetRenderDrawBlendMode(r,previous);
+    }
+    void playSplash(int W,int H,const std::function<void()>& start) {
+        Uint64 begin=SDL_GetTicks();
+        bool launched=false;
+        while(true) {
+            SDL_PumpEvents();
+            SDL_SetRenderDrawColor(r,17,17,17,255);
+            SDL_RenderClear(r);
+            shade(W,H);
+            SDL_RenderPresent(r);
+            Uint64 now=SDL_GetTicks();
+            if(!launched && now-begin>=90) {
+                if(start) start();
+                launched=true;
+            }
+            if(launched && now-begin>=640) break;
+            if(!vsync) SDL_Delay(16);
+        }
+        if(!launched && start) start();
+        SDL_HideWindow(window);
     }
 };
 // One native window for all screens. Create it lazily so forwarding and
@@ -622,7 +674,9 @@ ImportResult importOffer(const fs::path& root,const fs::path& selected,bool manu
 #include "browser_ui.inl"
 
 Action home(const std::function<Status()>& poll,bool playable,Options& opts,
-            const std::function<void()>& start) {
+            const std::function<void()>& start,
+            const std::function<void()>& recheck,
+            const std::function<bool(Progress)>& install) {
     auto& w=screen();
     w.wizard=!playable;
     w.step=2;
@@ -630,16 +684,48 @@ Action home(const std::function<Status()>& poll,bool playable,Options& opts,
     int errorScroll=0;
     Uint64 deadline=0;
     bool starting=false;
+    bool installFailed=false;
+    Status pending,installFailure;
+    auto startInstall=[&](const Status& current)->std::optional<Action> {
+        if(!install) return Action::Update;
+        pending=current;
+        bool restarted=false;
+        try {
+            bool complete=transfer([&](Progress progress){restarted=install(progress);},
+                                   current.bytes,current,opts);
+            if(!complete) {
+                installFailed=true;
+                installFailure=Status{"Update cancelled","No files were changed",true,false,
+                    current.installed,current.available};
+                return std::nullopt;
+            }
+            installFailed=false;
+            if(restarted) {SDL_HideWindow(w.window); return Action::Quit;}
+            if(recheck) recheck();
+            return Action::Update;
+        } catch(const CloseLauncher&) {
+            SDL_HideWindow(w.window);
+            return Action::Quit;
+        } catch(const std::exception& e) {
+            installFailed=true;
+            installFailure=Status{current.fresh?"Installation failed":"Update failed",e.what(),true,false,
+                current.installed,current.available};
+            return std::nullopt;
+        }
+    };
     while(true) {
-        auto status=poll();
+        auto status=installFailed?installFailure:poll();
         bool countdown=opts.automatic && status.update && !status.fresh && !status.error && !status.detail.empty();
         if(!countdown) deadline=0;
         else if(!deadline) deadline=SDL_GetTicks()+1000;
         auto now=SDL_GetTicks();
         int percent=deadline?int(100-std::min<Uint64>(1000,deadline>now?deadline-now:0)/10):0;
         w.frame();
-        if(w.quit) return Action::Quit;
-        if(!playable && !status.error && status.update) return Action::Update;
+        if(w.quit) {SDL_HideWindow(w.window); return Action::Quit;}
+        if(!playable && !status.error && status.update) {
+            if(auto result=startInstall(status)) return *result;
+            continue;
+        }
         if(showImport) {
             int importW=w.measure("Import Q3A packs",13)+24;
             int importX=width-230-importW;
@@ -649,7 +735,7 @@ Action home(const std::function<Status()>& poll,bool playable,Options& opts,
             if(over && w.click) {
                 try {importOffer(opts.root,{},true);}
                 catch(const std::exception& e){notify(e.what());}
-                if(w.quit) return Action::Quit;
+                if(w.quit) {SDL_HideWindow(w.window); return Action::Quit;}
                 showImport=!hasStockPacks(opts.root);
                 deadline=0;
                 continue;
@@ -667,17 +753,27 @@ Action home(const std::function<Status()>& poll,bool playable,Options& opts,
             w.versions(status);
         }
         if(w.autoButton(opts)) deadline=0;
-        if(w.quit) return Action::Quit;
-        if(deadline && now>=deadline && status.update) return Action::Update;
+        if(w.quit) {SDL_HideWindow(w.window); return Action::Quit;}
+        if(deadline && now>=deadline && status.update) {
+            if(auto result=startInstall(status)) return *result;
+            continue;
+        }
         bool installing=status.fresh || !playable;
-        if(status.update && (w.action(installing?"Install":"Update",installing) || (status.fresh && w.enter)))
-            return Action::Update;
-        if(status.error && w.action("Retry",false,!playable)) return Action::Retry;
+        if(status.update && (w.action(installing?"Install":"Update",installing) || (status.fresh && w.enter))) {
+            if(auto result=startInstall(status)) return *result;
+            continue;
+        }
+        if(status.error && w.action("Retry",false,!playable)) {
+            errorScroll=0;
+            if(installFailed) {
+                installFailed=false;
+                if(auto result=startInstall(pending)) return *result;
+            } else if(recheck) recheck();
+            continue;
+        }
         if(playable && (w.action("Play",!(installing && status.update)) || (!status.fresh && w.enter))) starting=true;
         if(starting) {
-            w.shade(width,height);
-            SDL_RenderPresent(w.r);
-            if(start) start();
+            w.playSplash(width,height,start);
             return Action::Play;
         }
         SDL_RenderPresent(w.r);

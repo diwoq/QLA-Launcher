@@ -15,6 +15,10 @@
 #include <unistd.h>
 #include <sys/file.h>
 #include <fcntl.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <sys/time.h>
+#include <errno.h>
 #endif
 
 #ifdef _WIN32
@@ -342,9 +346,9 @@ static BOOL CALLBACK findClientWindow(HWND hwnd,LPARAM) {
 static void raiseClientWindow() {
     if(!launchedPid) return;
     AllowSetForegroundWindow(launchedPid);
-    for(int i=0;i<200 && !clientWindow;++i) {
+    for(int i=0;i<8 && !clientWindow;++i) {
         EnumWindows(findClientWindow,0);
-        if(!clientWindow) Sleep(50);
+        if(!clientWindow) Sleep(25);
     }
     if(!clientWindow) return;
     ShowWindow(clientWindow,SW_RESTORE);
@@ -382,7 +386,7 @@ void launch(const fs::path& exe,const vector<string>& args) {
     SetThreadErrorMode(mode,nullptr);
 #endif
     SDL_DestroyProperties(props);
-    require(child,SDL_GetError());
+    require(child,string(SDL_GetError())+" ("+exe.u8string()+")");
 #ifdef _WIN32
     launchedPid=DWORD(SDL_GetNumberProperty(SDL_GetProcessProperties(child),SDL_PROP_PROCESS_PID_NUMBER,0));
     if(launchedPid) AllowSetForegroundWindow(launchedPid);
@@ -396,4 +400,125 @@ void focusClient(const fs::path&) {
 #else
     (void)0;
 #endif
+}
+
+#ifdef _WIN32
+static const wchar_t gamePipe[]=L"\\\\.\\pipe\\qla-game";
+
+static bool openGamePipe(HANDLE& pipe,bool waitMissing=false) {
+    auto deadline=GetTickCount64()+(waitMissing?1000:0);
+    for(;;) {
+        pipe=CreateFileW(gamePipe,GENERIC_READ|GENERIC_WRITE,0,nullptr,OPEN_EXISTING,FILE_FLAG_OVERLAPPED,nullptr);
+        if(pipe!=INVALID_HANDLE_VALUE) return true;
+        auto error=GetLastError();
+        if(error==ERROR_PIPE_BUSY) {
+            WaitNamedPipeW(gamePipe,50);
+        } else if(waitMissing && (error==ERROR_FILE_NOT_FOUND || error==ERROR_PATH_NOT_FOUND)) {
+            Sleep(20);
+        } else return false;
+        if(!waitMissing || GetTickCount64()>=deadline) return false;
+    }
+}
+
+static bool pipeXfer(HANDLE pipe,bool write,void* data,DWORD size,DWORD& done) {
+    OVERLAPPED ov{};
+    ov.hEvent=CreateEventW(nullptr,TRUE,FALSE,nullptr);
+    if(!ov.hEvent) return false;
+    BOOL ok=write?WriteFile(pipe,data,size,&done,&ov):ReadFile(pipe,data,size,&done,&ov);
+    if(!ok && GetLastError()==ERROR_IO_PENDING) {
+        if(WaitForSingleObject(ov.hEvent,1000)!=WAIT_OBJECT_0) {
+            CancelIoEx(pipe,&ov);
+            WaitForSingleObject(ov.hEvent,1000);
+            CloseHandle(ov.hEvent);
+            return false;
+        }
+        ok=GetOverlappedResult(pipe,&ov,&done,FALSE);
+    }
+    CloseHandle(ov.hEvent);
+    return ok && done;
+}
+#else
+static fs::path gameSocket() {
+    if(auto dir=getenv("XDG_RUNTIME_DIR"); dir && dir[0]) return fs::path(dir)/"qla-game.sock";
+    return fs::path("/tmp")/("qla-game-"+std::to_string(getuid())+".sock");
+}
+
+static int openGameSocket() {
+    int fd=socket(AF_UNIX,SOCK_STREAM,0);
+    if(fd<0) return -1;
+    timeval tv{1,0};
+    setsockopt(fd,SOL_SOCKET,SO_RCVTIMEO,&tv,sizeof(tv));
+    setsockopt(fd,SOL_SOCKET,SO_SNDTIMEO,&tv,sizeof(tv));
+    sockaddr_un addr{};
+    addr.sun_family=AF_UNIX;
+    auto path=gameSocket().string();
+    if(path.size()>=sizeof(addr.sun_path)) {close(fd); return -1;}
+    std::copy(path.begin(),path.end(),addr.sun_path);
+    if(connect(fd,reinterpret_cast<sockaddr*>(&addr),sizeof(addr))!=0) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+#endif
+
+bool gameLocked() {
+#ifdef _WIN32
+    auto game=OpenMutexW(SYNCHRONIZE,FALSE,L"Local\\qla-game");
+    if(game) {
+        CloseHandle(game);
+        return true;
+    }
+    return false;
+#else
+    auto held=[](const fs::path& file){
+        int fd=open(file.c_str(),O_RDWR|O_CLOEXEC|O_NOFOLLOW);
+        if(fd<0) return false;
+        bool locked=flock(fd,LOCK_EX|LOCK_NB)!=0;
+        close(fd);
+        return locked;
+    };
+    if(auto dir=getenv("XDG_RUNTIME_DIR"); dir && dir[0] && held(fs::path(dir)/"qla-game.lock")) return true;
+    if(held(fs::temp_directory_path()/("qla-game-"+std::to_string(getuid())+".lock"))) return true;
+    return held("/tmp/qla-game.lock");
+#endif
+}
+
+bool gameAlive() {
+#ifdef _WIN32
+    if(WaitNamedPipeW(gamePipe,1)) return true;
+    return GetLastError()==ERROR_SEM_TIMEOUT;
+#else
+    int fd=openGameSocket();
+    if(fd<0) return false;
+    close(fd);
+    return true;
+#endif
+}
+
+bool gameConnect(const string& address) {
+    string request="CONNECT "+address+"\n", reply;
+#ifdef _WIN32
+    HANDLE pipe=INVALID_HANDLE_VALUE;
+    require(openGamePipe(pipe,true),"The running game did not accept the server address");
+    DWORD done=0;
+    bool sent=pipeXfer(pipe,true,request.data(),DWORD(request.size()),done) && done==request.size();
+    char buf[128];
+    DWORD got=0;
+    bool received=sent && pipeXfer(pipe,false,buf,sizeof(buf)-1,got);
+    CloseHandle(pipe);
+    require(received,"The running game did not accept the server address");
+    reply.assign(buf,got);
+#else
+    int fd=openGameSocket();
+    require(fd>=0,"The running game did not accept the server address");
+    bool sent=send(fd,request.data(),request.size(),0)==ssize_t(request.size());
+    char buf[128];
+    ssize_t got=sent?recv(fd,buf,sizeof(buf)-1,0):-1;
+    close(fd);
+    require(got>0,"The running game did not accept the server address");
+    reply.assign(buf,size_t(got));
+#endif
+    while(!reply.empty() && (reply.back()=='\n' || reply.back()=='\r')) reply.pop_back();
+    return reply=="OK";
 }
