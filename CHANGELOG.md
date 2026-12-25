@@ -1,5 +1,12 @@
 # QLA Launcher changelog
 
+## 1.0.3 (2026-12-25)
+
+- Connect reuses a running game when the client can accept the server address.
+- Retry stays in the browser after a failed update.
+- About shows the launcher and game versions with GitHub links.
+- The launcher closes without restoring the compact window.
+
 ## 1.0.2 (2026-12-23)
 
 - Changelog cards keep their full rounded background at the top of the list.
