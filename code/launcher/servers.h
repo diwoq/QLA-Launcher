@@ -48,9 +48,12 @@ struct Target {
 struct Directory {
     std::vector<Target> targets;
     std::vector<std::string> warnings;
+    bool fromQuakeHub=false;
 };
 Directory directory(Game);
 Endpoint parseEndpoint(const std::string& address);
+// User-entered host[:port]. May block on DNS, unlike parseEndpoint.
+Endpoint resolveDirect(const std::string& address);
 std::vector<Endpoint> quakeList(const std::string& html);
 std::vector<std::string> connectArguments(const Snapshot&);
 Snapshot identify(const Endpoint&,std::chrono::milliseconds timeout);

@@ -359,8 +359,8 @@ void recordServerLaunch(const fs::path& root,const servers::Snapshot& server) {
 
 servers::Endpoint requestedServer(const fs::path& root,const vector<string>& args) {
     if(args.front()=="--connect") {
-        require(args.size()==2,"Expected --connect IPv4:port");
-        return servers::parseEndpoint(args[1]);
+        require(args.size()==2,"Expected --connect host[:port]");
+        return servers::resolveDirect(args[1]);
     }
     require(args.size()==1,"Expected --reconnect");
     auto data=readConfig(root);
@@ -420,7 +420,7 @@ string launcherBuild(const string& image) {
 }
 
 const string launcherBase="/diwoq/QLA-Launcher/releases/";
-constexpr unsigned launcherSerial=4;
+constexpr unsigned launcherSerial=5;
 
 // A game release can still carry the bridge for legacy clients. It must
 // never replace a newer standalone installation.

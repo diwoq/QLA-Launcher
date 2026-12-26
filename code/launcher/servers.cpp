@@ -381,6 +381,40 @@ Endpoint parseEndpoint(const string& address) {
     return {ip,unsigned(*port)};
 }
 
+Endpoint resolveDirect(const string& address) {
+    constexpr auto invalid="Enter a domain or IPv4 address, optionally followed by :port";
+    auto first=address.find_first_not_of(" \t");
+    check(first!=string::npos,invalid);
+    auto input=address.substr(first,address.find_last_not_of(" \t")-first+1);
+    auto colon=input.find(':');
+    auto host=input.substr(0,colon);
+    auto port=colon==string::npos?optional<int>{27960}:number(input.substr(colon+1));
+    check(port && *port>0 && *port<=65535,"Port must be between 1 and 65535");
+    check(!host.empty() && host.size()<=253,invalid);
+    if(host.find_first_not_of("0123456789.")==string::npos)
+        return parseEndpoint(host+":"+to_string(*port));
+
+    check(host.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-.")==string::npos,invalid);
+    for(size_t start=0;start<host.size();) {
+        auto end=host.find('.',start);
+        if(end==string::npos) end=host.size();
+        check(end>start && end-start<=63 && host[start]!='-' && host[end-1]!='-',invalid);
+        start=end+1;
+    }
+#ifdef _WIN32
+    Winsock session;
+#endif
+    addrinfo hints{},*raw=nullptr;
+    hints.ai_family=AF_INET;
+    hints.ai_socktype=SOCK_DGRAM;
+    check(getaddrinfo(host.c_str(),nullptr,&hints,&raw)==0,"Could not resolve domain to IPv4");
+    unique_ptr<addrinfo,decltype(&freeaddrinfo)> addresses(raw,freeaddrinfo);
+    char ip[INET_ADDRSTRLEN];
+    check(raw && inet_ntop(AF_INET,&reinterpret_cast<sockaddr_in*>(raw->ai_addr)->sin_addr,ip,sizeof ip),
+          "No IPv4 address for this domain");
+    return {ip,unsigned(*port)};
+}
+
 vector<Endpoint> quakeList(const string& html) {
     const string marker="steam://connect/";
     vector<Endpoint> entries;

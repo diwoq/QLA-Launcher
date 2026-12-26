@@ -52,10 +52,10 @@ inline const string arch="x86_64";
 #ifndef _WIN32
 inline const string suffix="."+arch;
 #endif
-inline constexpr const char launcherVersion[]="1.0.3";
+inline constexpr const char launcherVersion[]="1.0.4";
 string sha(const string&);
 string download(const string&, size_t, Progress);
-string quakeListPage();
+string quakeHubPage(long& retryAfter);
 vector<fs::path> steamPaths(bool q3=false);
 struct PackPlan {
     fs::path source, destination;

@@ -8,6 +8,14 @@ using namespace std::chrono_literals;
 
 int main(int argc,char** argv) try {
     CHECK(argc==2);
+    CHECK(resolveDirect("127.0.0.1").port==27960);
+    CHECK(resolveDirect(" localhost ").ip=="127.0.0.1");
+    CHECK(resolveDirect("localhost:27961").port==27961);
+    for(auto invalid:{"localhost:0","localhost:65536","localhost:","bad..host","host;quit","https://host"}) {
+        try { resolveDirect(invalid); }
+        catch(const std::runtime_error&) { continue; }
+        CHECK(false);
+    }
     for(auto invalid:{"127.0.0.1:0","1.2.3.4:65536","1.2.3.4:123;quit","example.com:123"}) {
         try { parseEndpoint(invalid); }
         catch(const std::runtime_error&) { continue; }

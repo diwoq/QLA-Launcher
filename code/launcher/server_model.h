@@ -55,6 +55,10 @@ public:
     bool discovering() const { return !pending.empty(); }
     bool scanning() const { return wantPublic || discovering(); }
     bool loading(Game game) const { return pending.count(game)!=0; }
+    bool usingQuakeHub() const {
+        auto it=catalogs.find(Game::QL);
+        return it!=catalogs.end() && it->second.fromQuakeHub;
+    }
     size_t listed(Game game) const {
         auto it=catalogs.find(game);
         return it==catalogs.end()?0:it->second.targets.size();

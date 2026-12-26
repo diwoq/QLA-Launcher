@@ -115,7 +115,7 @@ string sha(const string& data) {
     return s.str();
 }
 
-static string httpsGet(const string& domain,const string& path,size_t limit,Progress progress) {
+static string httpsGet(const string& domain,const string& path,size_t limit,Progress progress,long* retryAfter=nullptr) {
     string body;
     const int timeout=progress?30000:domain=="github.com"?2000:8000;
 #ifdef _WIN32
@@ -132,7 +132,14 @@ static string httpsGet(const string& domain,const string& path,size_t limit,Prog
     require(req.h && WinHttpSendRequest(req.h,nullptr,0,nullptr,0,0,0) &&
         WinHttpReceiveResponse(req.h,nullptr) &&
         WinHttpQueryHeaders(req.h,WINHTTP_QUERY_STATUS_CODE|WINHTTP_QUERY_FLAG_NUMBER,
-            nullptr,&code,&len,nullptr) && code==200,domain+" HTTP "+std::to_string(code));
+            nullptr,&code,&len,nullptr),domain+" request failed");
+    if(retryAfter && code==429) {
+        DWORD seconds=0;
+        len=sizeof seconds;
+        if(WinHttpQueryHeaders(req.h,WINHTTP_QUERY_RETRY_AFTER|WINHTTP_QUERY_FLAG_NUMBER,
+                nullptr,&seconds,&len,nullptr)) *retryAfter=long(std::min(seconds,86400UL));
+    }
+    require(code==200,domain+" HTTP "+std::to_string(code));
     char buf[65536];
     DWORD n;
     for (;;) {
@@ -164,7 +171,17 @@ static string httpsGet(const string& domain,const string& path,size_t limit,Prog
     curl_easy_setopt(c,CURLOPT_REDIR_PROTOCOLS,CURLPROTO_HTTPS);
     curl_easy_setopt(c,CURLOPT_TIMEOUT_MS,progress?600000L:long(timeout));
     auto result=curl_easy_perform(c);
+    long status=0;
+    curl_easy_getinfo(c,CURLINFO_RESPONSE_CODE,&status);
+#if LIBCURL_VERSION_NUM >= 0x074200
+    if(retryAfter && status==429) {
+        curl_off_t seconds=0;
+        if(curl_easy_getinfo(c,CURLINFO_RETRY_AFTER,&seconds)==CURLE_OK)
+            *retryAfter=long(std::min<curl_off_t>(seconds,86400));
+    }
+#endif
     curl_easy_cleanup(c);
+    if(status>=400) throw std::runtime_error(domain+" HTTP "+std::to_string(status));
     require(result==CURLE_OK,curl_easy_strerror(result));
 #endif
     return body;
@@ -174,8 +191,8 @@ string download(const string& path,size_t limit,Progress progress) {
     return httpsGet("github.com",path,limit,progress);
 }
 
-string quakeListPage() {
-    return httpsGet("quakelist.net","/ALL/",4*1024*1024,{});
+string quakeHubPage(long& retryAfter) {
+    return httpsGet("quakehub.net","/api/v1/servers/ql",8*1024*1024,{},&retryAfter);
 }
 
 string clientVersion(const fs::path& root) {

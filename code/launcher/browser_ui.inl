@@ -260,11 +260,13 @@ Action browserHome(const std::function<Status()>& poll,bool preview,Options& opt
         focus(0);
     };
     bool updating=false;
-    auto startLaunch=[&](vector<string> next,Endpoint ep) {
+    auto startLaunch=[&](vector<string> next) {
         if(!launching.empty() || preview || updating) return;
         launching=next.front()=="--reconnect"?"reconnect":next.back();
         pendingArgs=std::move(next);
-        launchJob=std::async(std::launch::async,[ep]{return identify(ep,1500ms);});
+        launchJob=std::async(std::launch::async,[address=launching]{
+            return identify(resolveDirect(address),1500ms);
+        });
     };
     auto connect=[&](const string& id) {
         auto ep=savedTarget(id).endpoint;
@@ -278,7 +280,7 @@ Action browserHome(const std::function<Status()>& poll,bool preview,Options& opt
             args=pendingArgs;
             return;
         }
-        startLaunch(std::move(next),ep);
+        startLaunch(std::move(next));
     };
     SDL_Cursor* grabCursor=SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_MOVE);
     SDL_Cursor* pointerCursor=SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_POINTER);
@@ -912,7 +914,7 @@ Action browserHome(const std::function<Status()>& poll,bool preview,Options& opt
                 };
                 auto insert=[&](string text){
                     size_t kept=input.size()-(sel==cursor?0:std::max(sel,cursor)-std::min(sel,cursor));
-                    if(text.find_first_of("\r\n")!=string::npos || text.size()+kept>160) return;
+                    if(text.find_first_of("\r\n")!=string::npos || text.size()+kept>(edit==2?259u:160u)) return;
                     eraseSel();
                     input.insert(cursor,text);cursor+=text.size();sel=cursor;
                 };
@@ -1105,11 +1107,11 @@ Action browserHome(const std::function<Status()>& poll,bool preview,Options& opt
         }
         if(favoritePopHit) w.enter=w.click=false;
         if(direct) {
-            field(16,top,270,2,typed,"IPv4:port");
-            bool starting=launching==typed;
+            field(16,top,270,2,typed,"Domain or IPv4, optional :port");
+            bool starting=!launching.empty() && launching==typed;
             if((button(294,top,94,starting?"Starting":"Connect",false,launching.empty() && !updating,!starting)||submitEdit==2) && launching.empty() && !updating){
-                try {auto ep=parseEndpoint(typed);startLaunch({"--connect",typed},ep);}
-                catch(...){note="Enter a valid IPv4:port";}
+                if(typed.empty()) note="Enter a domain or IPv4 address";
+                else startLaunch({"--connect",typed});
             }
             top+=42;
         }
@@ -1758,7 +1760,18 @@ Action browserHome(const std::function<Status()>& poll,bool preview,Options& opt
             serversX=verX-128;
             label(verX,H-19,status.available,verW,white,13);
         }
-        label(148,H-19,hovering?"Refresh servers (F5)":note.empty()?status.title:note,std::max(40,serversX-156),muted,13);
+        int statusEnd=serversX;
+        if(page==1 && p.game!=Game::Q3A && model.usingQuakeHub()){
+            const char* source="QL: QuakeHub.net";
+            int width=w.measure(source,13);
+            statusEnd-=width+16;
+            bool over=w.hit(statusEnd,H-36,width,24);
+            if(over) linkHover=true;
+            w.text(statusEnd,H-19,source,over?white:muted,13);
+            box(statusEnd,H-16,width,1,over?white:muted);
+            if(over && w.click){SDL_OpenURL("https://quakehub.net");w.click=false;}
+        }
+        label(148,H-19,hovering?"Refresh servers (F5)":note.empty()?status.title:note,std::max(0,statusEnd-156),muted,13);
         label(serversX,H-19,std::to_string(model.entries.size())+" servers",120,muted,13);
         if(button(W-110,H-39,94,"Play",false,true,true) && launching.empty() && !updating && !closing){save();launching="play";}
         if(status.update && button(W-230,H-39,110,"Update",false,true,true)){

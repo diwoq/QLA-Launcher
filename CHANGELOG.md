@@ -1,5 +1,11 @@
 # QLA Launcher changelog
 
+## 1.0.4 (2026-12-26)
+
+- The QL browser now gets its server list from Steam on x64. If Steam is unavailable or returns no usable addresses, the browser uses QuakeHub and shows a source link.
+- Repeated refreshes reuse the QuakeHub list for 90 seconds while the launcher checks live server details directly.
+- Direct Connect and `--connect` now accept domain names and IPv4 addresses with or without a port. The default port is 27960.
+
 ## 1.0.3 (2026-12-25)
 
 - Connect reuses a running game when the client can accept the server address.

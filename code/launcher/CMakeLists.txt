@@ -30,12 +30,12 @@ target_link_libraries(network-tests PRIVATE launcher-network)
 enable_testing()
 add_test(NAME launcher-network COMMAND "${Python3_EXECUTABLE}"
     "${CMAKE_CURRENT_SOURCE_DIR}/test_servers.py" "$<TARGET_FILE:network-tests>")
-add_library(launcher-core STATIC platform.cpp directory.cpp server_model.cpp server_model.h packs.cpp ui.cpp ../client/tweetnacl.c
+add_library(launcher-core STATIC platform.cpp directory.cpp steam_directory.cpp server_model.cpp server_model.h packs.cpp ui.cpp ../client/tweetnacl.c
     "${m}/miniz.c" "${m}/miniz_tinfl.c" "${m}/miniz_tdef.c" "${m}/miniz_zip.c")
 # Launcher builds can change independently of the game version.
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     ql-icon.png q3-icon.png qla-mark.png
-    main.cpp ui.cpp browser_ui.inl launcher.h platform.cpp directory.cpp server_model.cpp server_model.h packs.cpp servers.cpp servers.h prepare.py eclipse.png header-logo.png qla-mark.png ../sdl/sdl_icon.h
+    main.cpp ui.cpp browser_ui.inl launcher.h platform.cpp directory.cpp steam_directory.cpp server_model.cpp server_model.h packs.cpp servers.cpp servers.h prepare.py eclipse.png header-logo.png qla-mark.png ../sdl/sdl_icon.h
     ../../content/pak01/fonts/Outfit-SemiBold.ttf ../../content/pak01/fonts/Outfit-OFL.txt
     ../../CHANGELOG.md)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/../../CHANGELOG.md" launcher_changelog)

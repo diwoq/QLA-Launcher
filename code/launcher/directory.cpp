@@ -10,10 +10,14 @@
 #include <set>
 #include <future>
 #include <sstream>
+#include <mutex>
+#include <json.hpp>
 
 namespace servers {
 using namespace std;
 using namespace std::chrono_literals;
+
+vector<Endpoint> steamDirectory();
 
 static vector<Endpoint> master(const char* host,unsigned port,int protocol) {
 #ifdef _WIN32
@@ -52,6 +56,38 @@ static bool publicServer(const Endpoint& ep) {
         && !(a==100 && b>=64 && b<=127) && !(a==198 && (b==18 || b==19));
 }
 
+// Called under the QL lookup lock. Cache failures too, including malformed replies.
+static const vector<Endpoint>& quakeHub() {
+    using Clock=chrono::steady_clock;
+    static Clock::time_point next;
+    static vector<Endpoint> cached;
+    static string error;
+    if(Clock::now()>=next) {
+        long retryAfter=0;
+        try {
+            auto data=nlohmann::json::parse(quakeHubPage(retryAfter));
+            auto& rows=data.at("servers");
+            require(rows.is_array(),"Invalid server list");
+            vector<Endpoint> fresh;
+            for(const auto& row:rows) {
+                if(fresh.size()>=16384) break;
+                auto address=row.find("address");
+                if(address==row.end() || !address->is_string()) continue;
+                try {
+                    auto ep=parseEndpoint(address->get<string>());
+                    if(publicServer(ep)) fresh.push_back(ep);
+                } catch(const runtime_error&) {}
+            }
+            require(!fresh.empty(),"No public QL addresses");
+            cached=move(fresh);
+            error.clear();
+        } catch(const exception& e) { error=e.what(); }
+        next=Clock::now()+chrono::seconds(max(90L,retryAfter));
+    }
+    if(!error.empty()) throw runtime_error(error);
+    return cached;
+}
+
 Directory directory(Game game) {
     Directory result;
     set<pair<string,unsigned>> known;
@@ -61,12 +97,17 @@ Directory directory(Game game) {
                 result.targets.push_back({game,ep});
     };
     if(game==Game::QL) {
-        // Avoid blocking the first QL results on a legacy master DNS timeout.
-        try { merge(quakeList(quakeListPage())); }
-        catch(const exception& e) { result.warnings.push_back(string("QuakeList: ")+e.what()); }
+        static mutex qlLock;
+        lock_guard<mutex> lock(qlLock);
+        try {
+            merge(steamDirectory());
+            require(!result.targets.empty(),"No public QL addresses");
+        } catch(const exception& e) { result.warnings.push_back(string("Steam: ")+e.what()); }
         if(result.targets.empty()) {
-            try { merge(master("hl2master.steampowered.com",27011,0)); }
-            catch(const exception& e) { result.warnings.push_back(string("Steam: ")+e.what()); }
+            try {
+                merge(quakeHub());
+                result.fromQuakeHub=!result.targets.empty();
+            } catch(const exception& e) { result.warnings.push_back(string("QuakeHub: ")+e.what()); }
         }
     } else {
         vector<pair<string,future<vector<Endpoint>>>> jobs;

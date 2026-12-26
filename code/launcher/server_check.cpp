@@ -42,6 +42,8 @@ int main(int argc,char** argv) try {
     auto game=std::string(argv[1])=="ql"?Game::QL:Game::Q3A;
     if(argc==2) {
         auto list=directory(game);
+        if(game==Game::QL && !list.targets.empty())
+            std::cerr<<"QL source: "<<(list.fromQuakeHub?"https://quakehub.net":"Steam")<<"\n";
         for(auto& warning:list.warnings) std::cerr<<warning<<"\n";
         std::cout<<list.targets.size()<<" distinct public endpoints\n";
         return list.targets.empty()?1:0;
