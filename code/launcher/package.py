@@ -43,12 +43,12 @@ def build(version, serial, inputs, out, key, assets_path=None, *, reuse_vm=False
             raise ValueError(target)
         files = read_archive(Path(archive))
         assets = (shared if assets_path else
-                  pack(read_archive_bytes(files["baseq3/pak01.pk3"])))
+                  pack(read_archive_bytes(files["baseqz/qla/pak01.pk3"])))
         if shared is not None and assets != shared:
             raise ValueError("Different pak01 contents")
         shared = assets
-        files["baseq3/pak01.pk3"] = assets
-        vm = "baseq3/iobin.pk3"
+        files["baseqz/qla/pak01.pk3"] = assets
+        vm = "baseqz/qla/iobin.pk3"
         if not reuse_vm:
             files[vm] = pack(read_archive_bytes(files[vm]))
         label = target.replace("x86_64", "x64")
@@ -57,7 +57,7 @@ def build(version, serial, inputs, out, key, assets_path=None, *, reuse_vm=False
         groups = {
             "engine": ["qla"+client, "qla-vulkan"+client],
             "dependencies": ["SDL3.dll" if windows else "libSDL3.so.0"],
-            "renderers": [r+arch+ext for r in ("opengl1", "opengl2", "vulkan")],
+            "renderers": ["qla-"+r+arch+ext for r in ("opengl1", "opengl2", "vulkan")],
         }
         platform = manifest["platforms"][target] = {}
 
@@ -66,7 +66,7 @@ def build(version, serial, inputs, out, key, assets_path=None, *, reuse_vm=False
             platform[component] = dict(asset=filename, **digest(data),
                 files={n: digest(b) for n, b in members.items()})
 
-        emit("assets", "pak01.pk3", assets, {"baseq3/pak01.pk3": assets})
+        emit("assets", "pak01.pk3", assets, {"baseqz/qla/pak01.pk3": assets})
         emit("vm", f"iobin-{label}.pk3", files[vm], {vm: files[vm]})
         for component, names in groups.items():
             members = {n: files[n] for n in names}

@@ -18,8 +18,14 @@ void randombytes(unsigned char*,unsigned long long){std::abort();}
 using Json=nlohmann::json;
 const string target=systemName+"-"+arch;
 const string base="/diwoq/Quake-Live-Arena/releases/";
-const string assets="baseq3/pak01.pk3";
-const string modules="baseq3/iobin.pk3";
+const string assets="baseqz/qla/pak01.pk3";
+const string modules="baseqz/qla/iobin.pk3";
+const fs::path packageDir="baseqz/qla";
+
+bool safePackageDirs(const fs::path& root) {
+    return !linked(root/"baseqz") && !linked(root/packageDir);
+}
+
 const string configName="launcher.json";
 
 Json readConfig(const fs::path& root) {
@@ -68,9 +74,9 @@ bool matches(const string& bytes,const Json& item) {
 
 const std::map<string,std::set<string>> componentFiles={
     {"engine",{"qla"+suffix,"qla-vulkan"+suffix}},
-    {"renderers",{"opengl1"+arch+(systemName=="windows"?".dll":".so"),
-                  "opengl2"+arch+(systemName=="windows"?".dll":".so"),
-                  "vulkan"+arch+(systemName=="windows"?".dll":".so")}},
+    {"renderers",{"qla-opengl1"+arch+(systemName=="windows"?".dll":".so"),
+                  "qla-opengl2"+arch+(systemName=="windows"?".dll":".so"),
+                  "qla-vulkan"+arch+(systemName=="windows"?".dll":".so")}},
     {"dependencies",{systemName=="windows"?"SDL3.dll":"libSDL3.so.0"}},
     {"vm",{modules}}, {"assets",{assets}}, {"launcher",{launcher}}
 };
@@ -97,7 +103,7 @@ string updateSummary(const Json& items) {
 }
 
 Plan selectFiles(const Json& manifest,const fs::path& root,const Json& local) {
-    require(!linked(root/"baseq3"),"Unexpected baseq3 link");
+    require(safePackageDirs(root),"Unexpected package directory link");
     require(manifest.at("serial").get<uint64_t>()>=local.value("serial",uint64_t(0)),"Older release");
     auto& components=manifest.at("platforms").at(target);
     require(components.is_object() && components.size()==componentFiles.size(),"Unexpected component list");
@@ -107,7 +113,17 @@ Plan selectFiles(const Json& manifest,const fs::path& root,const Json& local) {
     };
     Plan plan;
     bool absent=false;
-    for(auto& [id,allow]:componentFiles) {
+    // Accept the previous signed layout only on legacy standalone installations.
+    auto allowed=componentFiles;
+    if(components.at("assets").at("files").contains("baseq3/pak01.pk3")) {
+        require(!linked(root/"baseq3") && !fs::exists(root/"baseqz"),
+                "This game release predates Quake Zero compatibility");
+        allowed["assets"]={"baseq3/pak01.pk3"};
+        allowed["vm"]={"baseq3/iobin.pk3"};
+        allowed["renderers"].clear();
+        for(auto& name:componentFiles.at("renderers")) allowed["renderers"].insert(name.substr(4));
+    }
+    for(auto& [id,allow]:allowed) {
         auto& item=components.at(id);
         checkSize(item);
         auto& files=item.at("files");
@@ -216,15 +232,15 @@ std::shared_ptr<void> lockInstall(const fs::path&);
 bool install(const Json& manifest,const Plan& plan,const fs::path& root,
              const fs::path& self,const Fetch& fetch,Progress report,
              const vector<string>& restartArgs={}) {
-    require(!linked(root/configName) && !linked(root/"baseq3"),"Unexpected link");
+    require(!linked(root/configName) && safePackageDirs(root),"Unexpected link");
 #ifndef QLA_TEST
     auto guard=lockInstall(root);
 #endif
-    std::error_code folderError;
-    if(!fs::is_directory(root/"baseq3",folderError)) fs::create_directories(root/"baseq3");
+    const bool legacy=manifest.at("platforms").at(target).at("assets").at("files").contains("baseq3/pak01.pk3");
+    const auto packages=legacy?fs::path("baseq3"):packageDir;
     auto stage=root/(".qla-stage-"+std::to_string(SDL_GetPerformanceCounter()));
     require(fs::create_directory(stage),"Cannot create staging directory");
-    fs::create_directory(stage/"baseq3");
+    fs::create_directories(stage/packages);
     vector<string> names,backed,applied;
     auto backup=stage/"old";
     bool restart=false;
@@ -232,7 +248,7 @@ bool install(const Json& manifest,const Plan& plan,const fs::path& root,
         std::error_code ec;
         restart=fs::equivalent(self,root/launcher,ec) && !ec;
     }
-    fs::create_directories(backup/"baseq3");
+    fs::create_directories(backup/packages);
     try {
         for(auto& [id,item]:plan.items.items()) {
             string data;
@@ -272,7 +288,8 @@ bool install(const Json& manifest,const Plan& plan,const fs::path& root,
             record["files"].update(part.at("files"));
         if(report) report(0);
         // Auto can change while the download is running.
-        require(!linked(root/"baseq3"),"Unexpected baseq3 link");
+        require(safePackageDirs(root),"Unexpected package directory link");
+        if(legacy) require(!linked(root/packages) && !fs::exists(root/"baseqz"),"Game layout changed");
         auto config=readConfig(root);
         if(!presentFile(root/configName)) config["seenFeatures"]=features::current();
         config.update(record);
@@ -309,8 +326,10 @@ bool install(const Json& manifest,const Plan& plan,const fs::path& root,
     std::error_code ec;
     if(restart) {
         for(auto& name:backed) if(name!=launcher) fs::remove(backup/name,ec);
-        fs::remove(backup/"baseq3",ec);
-        fs::remove(stage/"baseq3",ec);
+        for(auto& dir:{backup,stage}) {
+            fs::remove(dir/packages,ec);
+            if(!legacy) fs::remove(dir/"baseqz",ec);
+        }
         fs::remove(stage,ec);
     } else fs::remove_all(stage,ec);
     return restart;
@@ -319,7 +338,7 @@ bool install(const Json& manifest,const Plan& plan,const fs::path& root,
 // A downloaded launcher can attach to a manual install without claiming
 // ownership of, or replacing, any of the user's existing game files.
 fs::path preferredRoot(const fs::path& dir,const vector<fs::path>& candidates) {
-    if(hasClient(dir) || fs::is_regular_file(dir/"baseq3/pak00.pk3")) return dir;
+    if(hasClient(dir) || hasGameData(dir)) return dir;
     fs::path found;
     for(auto& path:candidates) {
         if(!hasClient(path)) continue;
@@ -398,7 +417,7 @@ void saveOptions(const Options& opts) {
 
 void attachLauncher(const Options& opts,const fs::path& self) {
     auto dest=opts.root/launcher;
-    require(fs::is_regular_file(opts.root/"baseq3/pak00.pk3") && !linked(dest),"Invalid installation");
+    require(hasGameData(opts.root) && !linked(dest),"Invalid installation");
     std::error_code exists;
     if(!fs::exists(dest,exists) || exists) {
         auto temp=opts.root/(launcher+".tmp-"+std::to_string(SDL_GetPerformanceCounter()));
@@ -432,7 +451,7 @@ string launcherBuild(const string& image) {
 }
 
 const string launcherBase="/diwoq/QLA-Launcher/releases/";
-constexpr unsigned launcherSerial=7;
+constexpr unsigned launcherSerial=8;
 
 // A game release can still carry the bridge for legacy clients. It must
 // never replace a newer standalone installation.
@@ -463,7 +482,7 @@ bool forwardLauncher(const fs::path& root,const fs::path& self,const vector<stri
         start(dest,args);
         return true;
     }
-    require(!linked(root/"baseq3") && fs::is_regular_file(root/"baseq3/pak00.pk3"),"Invalid game folder");
+    require(hasGameData(root),"Invalid game folder");
     auto installed=launcherBuild(current);
     string build(buildMarker+10,14);
     require(incoming.find(buildMarker)!=string::npos,"Cannot verify launcher build");
@@ -624,10 +643,10 @@ int main(int argc,char** argv) {
         if(configured && !linked(opts.root/configName)) {
             try {loadSettings(opts);}
             catch(const std::exception&) {opts.automatic=false;}
-            if(!presentFile(opts.root/"baseq3/pak00.pk3")) opts.automatic=false;
+            if(!hasGameData(opts.root)) opts.automatic=false;
         }
         auto index=opts.root/configName;
-        require(!linked(index) && !linked(opts.root/"baseq3"),"Unexpected link");
+        require(!linked(index) && safePackageDirs(opts.root),"Unexpected link");
         Json manifest,local;
         Plan plan;
         string installed=existing?clientVersion(opts.root):"None";

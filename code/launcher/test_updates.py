@@ -8,7 +8,7 @@ import sys
 import tempfile
 import zipfile
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from package import build, pack, read_archive
+from package import build, digest, pack, read_archive
 
 exe = Path(sys.argv[1]).resolve()
 windows = sys.platform == "win32"
@@ -17,11 +17,11 @@ target = ("windows-" if windows else "linux-") + arch
 suffix = ".exe" if windows else "." + arch
 ext = ".dll" if windows else ".so"
 client = "qla" + suffix
-pak = "baseq3/pak01.pk3"
+pak = "baseqz/qla/pak01.pk3"
 files = {name: name.encode() for name in [
-    client, "qla-vulkan"+suffix, "baseq3/iobin.pk3", "SDL3.dll" if windows else "libSDL3.so.0",
-    "opengl1"+arch+ext, "opengl2"+arch+ext, "vulkan"+arch+ext]}
-files["baseq3/iobin.pk3"] = pack({"ui"+arch+ext: b"original"})
+    client, "qla-vulkan"+suffix, "baseqz/qla/iobin.pk3", "SDL3.dll" if windows else "libSDL3.so.0",
+    "qla-opengl1"+arch+ext, "qla-opengl2"+arch+ext, "qla-vulkan"+arch+ext]}
+files["baseqz/qla/iobin.pk3"] = pack({"ui"+arch+ext: b"original"})
 files[pak] = pack({"qla_default.cfg": b"original"})
 if len(sys.argv)>2:
     files = read_archive(Path(sys.argv[2]))
@@ -30,12 +30,17 @@ with tempfile.TemporaryDirectory() as tmp:
     base = Path(tmp)
     root = base/"game folder"
     feed = base/"feed"
-    (root/"baseq3").mkdir(parents=True)
-    original = root/"baseq3/pak00.pk3"
+    (root/"baseqz").mkdir(parents=True)
+    original = root/"baseqz/pak00.pk3"
     original.write_bytes(b"untouched")
+    neighbors = ["baseqz/pak01.pk3", "baseqz/qzbin.pk3", "baseqz/qzconfig.cfg",
+                 "baseqz/repconfig.cfg", "baseqz/iobin.pk3",
+                 *[r+arch+ext for r in ("opengl1", "opengl2", "vulkan")]]
+    for name in neighbors:
+        (root/name).write_bytes(b"preserve")
     manual = base/"existing client"
-    (manual/"baseq3").mkdir(parents=True)
-    (manual/"baseq3/pak00.pk3").write_bytes(b"untouched")
+    (manual/"baseqz").mkdir(parents=True)
+    (manual/"baseqz/pak00.pk3").write_bytes(b"untouched")
     (manual/client).write_bytes(b"existing client")
     binary_name="qla-launcher.exe" if windows else "qla-launcher"
     with zipfile.ZipFile(base/"test.zip","w") as archive:
@@ -46,7 +51,7 @@ with tempfile.TemporaryDirectory() as tmp:
         transient.chmod(0o755)
         subprocess.run([transient, "--attach", manual],cwd=base,check=True)
     assert not transient.exists()
-    assert (manual/"baseq3/pak00.pk3").read_bytes()==b"untouched"
+    assert (manual/"baseqz/pak00.pk3").read_bytes()==b"untouched"
     subprocess.run([manual/binary_name,"--attach",manual],cwd=base,check=True)
     assert (manual/client).read_bytes()==b"existing client"
     assert (manual/("qla-launcher.exe" if windows else "qla-launcher")).read_bytes()==exe.read_bytes()
@@ -67,9 +72,34 @@ with tempfile.TemporaryDirectory() as tmp:
             if mode is not None:
                 assert p.stderr.decode().strip()==mode, p
         assert original.read_bytes()==b"untouched"
+        assert not (root/"baseq3").exists()
+        assert all((root/name).read_bytes()==b"preserve" for name in neighbors)
 
     assert not (manual/'.qla').exists()
     release(1)
+    # Older standalone releases work on baseq3 but must never replace QZ renderers.
+    old = json.loads((feed/"manifest.json").read_bytes())
+    parts = old["platforms"][target]
+    for part in ("assets", "vm"):
+        name, info = next(iter(parts[part]["files"].items()))
+        parts[part]["files"] = {name.replace("baseqz/qla/", "baseq3/"): info}
+    renderers = parts["renderers"]
+    legacy_files = {name[4:]: files[name] for name in renderers["files"]}
+    data = pack(legacy_files)
+    (feed/renderers["asset"]).write_bytes(data)
+    renderers.update(digest(data), files={name: digest(b) for name,b in legacy_files.items()})
+    raw = json.dumps(old).encode()
+    (feed/"manifest.json").write_bytes(raw)
+    (feed/"manifest.json.sig").write_bytes(key.sign(raw))
+    run(None)
+    legacy_dir = base/"legacy install"
+    (legacy_dir/"baseq3").mkdir(parents=True)
+    subprocess.run([exe, feed, legacy_dir], check=True, capture_output=True, timeout=40)
+    assert (legacy_dir/"baseq3/iobin.pk3").is_file() and not (legacy_dir/"baseqz").exists()
+    release(1)
+    subprocess.run([exe, feed, legacy_dir], check=True, capture_output=True, timeout=40)
+    assert (legacy_dir/pak).is_file() and (legacy_dir/"baseqz/qla/iobin.pk3").is_file()
+
     bare = base/"launcher only"
     (bare/"baseq3").mkdir(parents=True)
     bare_run = subprocess.run([exe, feed, bare],capture_output=True, timeout=40)
@@ -80,7 +110,7 @@ with tempfile.TemporaryDirectory() as tmp:
     missing.mkdir()
     missing_run = subprocess.run([exe, feed, missing],capture_output=True, timeout=40)
     assert not missing_run.returncode, missing_run
-    assert (missing/"baseq3").is_dir()
+    assert (missing/"baseqz/qla").is_dir()
     partial = base/"partial"
     (partial/"baseq3").mkdir(parents=True)
     (partial/"baseq3/pak00.pk3").write_bytes(b"untouched")
@@ -139,8 +169,8 @@ with tempfile.TemporaryDirectory() as tmp:
     assert set(updated["seenFeatures"]) == {"launchMode", "restoreOnExit"}
     assert updated["launchMode"]=="minimize" and not updated["restoreOnExit"]
     assert updated["serverLaunches"][-1]["address"] == "127.0.0.1:27960"
-    for part, name in [("vm","baseq3/iobin.pk3"), ("dependencies","SDL3.dll" if windows else "libSDL3.so.0"),
-                       ("renderers","vulkan"+arch+ext)]:
+    for part, name in [("vm","baseqz/qla/iobin.pk3"), ("dependencies","SDL3.dll" if windows else "libSDL3.so.0"),
+                       ("renderers","qla-vulkan"+arch+ext)]:
         files[name] = pack({"ui"+arch+ext: b"new"}) if part=="vm" else b"new"
         release(2)
         run([part])

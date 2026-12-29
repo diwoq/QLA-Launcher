@@ -16,6 +16,10 @@
 3. If QLA is missing, the same window downloads and installs it. If the nine Quake III Arena packs are missing, import them or choose Skip.
 4. The server browser then opens in that session. Later launches open the browser directly. The launcher checks signed releases and downloads only changed components. Autoupdate installs those updates by itself and leaves Play manual.
 
+The launcher recognizes both `baseqz/pak00.pk3` and the original `baseq3/pak00.pk3`. QLA and Quake Zero share SDL3. QLA installs its own packages in `baseqz/qla/` and uses renderer libraries with the `qla-` prefix.
+
+If an older launcher reports an update check failure after the switch to `baseqz`, close QLA and the launcher. Download the [latest launcher](https://github.com/diwoq/QLA-Launcher/releases/latest) for your platform, replace only `qla-launcher.exe` (Windows) or `qla-launcher` (Linux) in the game folder, and start it again. Keep `launcher.json` and your game files.
+
 Linux builds target Ubuntu 24.04 or compatible systems with libcurl, OpenSSL 3 and a graphical desktop.
 
 ## Build and test

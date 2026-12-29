@@ -848,10 +848,10 @@ bool setupDialog(Options& opts) {
         if(!w.frame()){if(w.quit) return false; continue;}
         bool changed=false;
         w.summary("Install Launcher in this folder.","");
-        if(!folderBox(w,opts.root,"Select your Quake Live folder",scroll,changed,118)) continue;
+        if(!folderBox(w,opts.root,"Select your Quake Live or Quake Zero folder",scroll,changed,118)) continue;
         if(changed) {invalid=false;continue;}
         if(w.quit) return false;
-        w.text(w.paneX(),184,invalid?"This folder is not a Quake Live install.":hasClient(opts.root)?"Client found":"Client and launcher will be installed",
+        w.text(w.paneX(),184,invalid?"No Quake Live data found.":hasClient(opts.root)?"Client found":"Client and launcher will be installed",
             invalid?0xf0f0f0:0xa3a3a3,13);
         w.autoButton(opts,false);
         int y=228, x=w.paneX();
@@ -871,7 +871,7 @@ bool setupDialog(Options& opts) {
         w.toggle(selector+2*optionWidth+20,y+4,"Desktop shortcut",opts.desktop);
         if(w.action("Cancel",false)) return false;
         if(w.action("Install",true) || w.enter) {
-            if(fs::is_regular_file(opts.root/"baseq3/pak00.pk3")) return true;
+            if(hasGameData(opts.root)) return true;
             invalid=true;
         }
         SDL_RenderPresent(w.r);

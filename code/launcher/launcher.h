@@ -53,7 +53,7 @@ inline const string arch="x86_64";
 #ifndef _WIN32
 inline const string suffix="."+arch;
 #endif
-inline constexpr const char launcherVersion[]="1.0.6";
+inline constexpr const char launcherVersion[]="1.0.7";
 string sha(const string&);
 string download(const string&, size_t, Progress);
 string quakeHubPage(long& retryAfter);
@@ -122,6 +122,12 @@ Action browserHome(const std::function<Status()>&,bool,Options&,vector<string>&,
 inline bool safeClient(const fs::path& file) {
     std::error_code ec;
     return fs::is_regular_file(file,ec) && !ec && !linked(file);
+}
+inline bool hasGameData(const fs::path& root) {
+    if(root.empty()) return false;
+    for(auto dir:{"baseqz","baseq3"})
+        if(!linked(root/dir) && safeClient(root/dir/"pak00.pk3")) return true;
+    return false;
 }
 inline bool hasClient(const fs::path& dir) {
     return !dir.empty() && (safeClient(dir/("qla"+suffix)) ||

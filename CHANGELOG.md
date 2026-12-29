@@ -1,5 +1,9 @@
 # QLA Launcher changelog
 
+## 1.0.7 (2026-12-29)
+
+- Added Quake Zero folder detection and support for QLA packages in baseqz/qla. Updates keep Quake Zero renderers and game packages intact.
+
 ## 1.0.6 (2026-12-29)
 
 - Fixed GPU usage while minimized. The launcher now stops rendering during setup, downloads, updates and server connections while background tasks continue.

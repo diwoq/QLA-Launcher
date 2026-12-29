@@ -444,7 +444,7 @@ vector<fs::path> steamPaths(bool q3) {
     }
     for(auto& dir:candidates) {
         std::error_code ec;
-        if(q3 ? !fs::is_directory(dir/"baseq3",ec) : !fs::is_regular_file(dir/"baseq3/pak00.pk3",ec)) continue;
+        if(q3 ? !fs::is_directory(dir/"baseq3",ec) : !hasGameData(dir)) continue;
         auto real=fs::canonical(dir,ec);
         if(!ec && std::none_of(valid.begin(),valid.end(),[&](const fs::path& path) {
             std::error_code ignored;

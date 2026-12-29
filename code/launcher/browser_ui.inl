@@ -86,11 +86,14 @@ struct Shots {
     std::set<string> missing;
     explicit Shots(fs::path root):job(std::async(std::launch::async,[root] {
         Index result;
-        for(auto game:{"ql","q3a"}) {
+        for(auto dir:{"baseq3","baseqz","baseqz/qla","q3a"}) {
+            const string game=string(dir)=="q3a"?"q3a":"ql";
+            if(linked(root/dir) || (string(dir)=="baseqz/qla" && linked(root/"baseqz"))) continue;
             std::error_code ec;
             vector<fs::path> paths;
-            for(auto& item:fs::directory_iterator(root/(string(game)=="ql"?"baseq3":"q3a"),ec))
-                if(item.path().extension()==".pk3" && item.is_regular_file(ec) && !linked(item.path()))
+            for(auto& item:fs::directory_iterator(root/dir,ec))
+                if(item.path().extension()==".pk3" && item.is_regular_file(ec) && !linked(item.path()) &&
+                   (string(dir)=="baseqz/qla" || item.path().filename()!="pak01.pk3"))
                     paths.push_back(item.path());
             std::sort(paths.begin(),paths.end());
             for(auto& path:paths) {
