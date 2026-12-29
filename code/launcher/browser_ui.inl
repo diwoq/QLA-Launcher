@@ -167,7 +167,7 @@ string modeName(const Snapshot& s) {
 Action browserHome(const std::function<Status()>& poll,bool preview,Options& opts,vector<string>& args,
                    const std::function<void()>& onStart,
                    const std::function<bool(Progress)>& install,
-                   const std::function<void()>& recheck) {
+                   const std::function<void()>& recheck,bool started) {
     using namespace servers;
     auto& compact=screen();
     SDL_HideWindow(compact.window);
@@ -176,7 +176,9 @@ Action browserHome(const std::function<Status()>& poll,bool preview,Options& opt
         bool show=true;
         ~Restore(){if(show){SDL_ShowWindow(win);SDL_RaiseWindow(win);}}
     } restore{compact.window};
-    Window w(true);
+    bool restorePending=started && opts.launchMode==LaunchMode::Minimize;
+    Window w(true,restorePending);
+    if(restorePending) trackClientFocus(true);
     Shots shots(opts.root);
     ServerModel model;
     auto& p=model.prefs;
@@ -201,6 +203,7 @@ Action browserHome(const std::function<Status()>& poll,bool preview,Options& opt
         else if(page==3) model.refreshOnly(history,focusTarget);
         else model.refresh(focusTarget);
     };
+    FeatureHints hints(opts);
     int shownPage=0;
     auto save=[&]{
         if(!dirty || preview) return;
@@ -259,9 +262,9 @@ Action browserHome(const std::function<Status()>& poll,bool preview,Options& opt
         refresh();
         focus(0);
     };
-    bool updating=false;
+    bool updating=false,gameExiting=false;
     auto startLaunch=[&](vector<string> next) {
-        if(!launching.empty() || preview || updating) return;
+        if(!launching.empty() || preview || updating || gameExiting) return;
         launching=next.front()=="--reconnect"?"reconnect":next.back();
         pendingArgs=std::move(next);
         launchJob=std::async(std::launch::async,[address=launching]{
@@ -273,7 +276,7 @@ Action browserHome(const std::function<Status()>& poll,bool preview,Options& opt
         vector<string> next{"--connect",ep.ip+":"+std::to_string(ep.port)};
         auto found=model.entries.find(id);
         if(found!=model.entries.end() && found->second.last) {
-            if(!launching.empty() || preview || updating) return;
+            if(!launching.empty() || preview || updating || gameExiting) return;
             launching=next.back();
             pendingArgs=next;
             opts.launchServer=*found->second.last;
@@ -346,10 +349,17 @@ Action browserHome(const std::function<Status()>& poll,bool preview,Options& opt
         SDL_RenderFillRect(w.r,&area);
     };
     auto label=[&](int x,int y,string text,int len,int color,int size=14){
-        SDL_Rect area{x,y-22,len,29};
+        SDL_Rect area{x,y-22,len,29},parent{};
+        bool clipped=SDL_RenderClipEnabled(w.r);
+        if(clipped){
+            SDL_GetRenderClipRect(w.r,&parent);
+            SDL_Rect visible{};
+            if(!SDL_GetRectIntersection(&parent,&area,&visible)) return;
+            area=visible;
+        }
         SDL_SetRenderClipRect(w.r,&area);
         w.text(x,y,text.substr(0,180),color,size);
-        SDL_SetRenderClipRect(w.r,nullptr);
+        SDL_SetRenderClipRect(w.r,clipped?&parent:nullptr);
     };
     auto button=[&](int x,int y,int a,string text,bool on=false,bool enabled=true,bool main=false){
         bool over=enabled && w.hit(x,y,a,30);
@@ -712,7 +722,7 @@ Action browserHome(const std::function<Status()>& poll,bool preview,Options& opt
             connectX=x+115;
         }
         bool starting=!launching.empty() && launching==id.substr(id.find('/')+1);
-        if(button(connectX,bottom,x+a-7-connectX,starting?"Starting":full?"Full":"Connect",false,!full && launching.empty() && !updating,!starting && !full)) connect(id);
+        if(button(connectX,bottom,x+a-7-connectX,starting?"Starting":full?"Full":"Connect",false,!full && launching.empty() && !gameExiting && !updating,!starting && !full)) connect(id);
         if(home && drag.empty() && w.hit(x,y,a,40) && w.enter) drag=id;
         if(home && drag==id) {
             SDL_BlendMode previous=SDL_BLENDMODE_NONE;
@@ -774,8 +784,57 @@ Action browserHome(const std::function<Status()>& poll,bool preview,Options& opt
         });
         return true;
     };
+    auto pollServers=[&]{
+        for(auto& event:model.poll()){
+            note=event.first+(event.second==Event::Active?" is active":" has a free slot");
+            SDL_FlashWindow(w.window,SDL_FLASH_BRIEFLY);
+        }
+    };
+    const char* launchNames[]={"Minimize","Keep open","Close launcher"};
+    bool running=started,paused=false;
+    Uint64 nextProbe=0;
     for(;;) {
         auto status=poll();
+        auto event=preview?LauncherEvent::None:launcherEvent();
+        if(event==LauncherEvent::Show){
+            restorePending=false;
+            showLauncher(w.window);
+        } else if(event==LauncherEvent::Replace && !updating){
+            save();
+            restore.show=false;
+            return Action::Quit;
+        } else if(event==LauncherEvent::QuitActive || event==LauncherEvent::QuitBackground){
+            gameExiting=true;
+            nextProbe=0;
+        }
+        if(restorePending) trackClientFocus(false);
+        if(!preview && SDL_GetTicks()>=nextProbe){
+            running=clientRunning();
+            if(!running) gameExiting=false;
+            nextProbe=SDL_GetTicks()+(gameExiting?100:500);
+            if((gameExiting || !running) && restorePending){
+                restorePending=false;
+                if(opts.restoreOnExit && opts.launchMode==LaunchMode::Minimize &&
+                   (SDL_GetWindowFlags(w.window)&SDL_WINDOW_MINIMIZED))
+                    restoreLauncher(w.window,event);
+            }
+        }
+        bool minimized=SDL_GetWindowFlags(w.window)&SDL_WINDOW_MINIMIZED;
+        if(!minimized && paused) restorePending=false;
+        if(minimized || updating || !(SDL_GetWindowFlags(w.window)&SDL_WINDOW_INPUT_FOCUS)) hints.interrupt();
+        if(minimized!=paused && !preview){
+            paused=minimized;
+            if(paused){
+                model.stopPublic();
+                vector<string> watched;
+                for(auto& [id,row]:model.entries)
+                    if(row.watch.threshold || row.watch.slot) watched.push_back(id);
+                model.refreshOnly(watched,{});
+            } else {
+                if(page==1) model.discoverPublic();
+                refresh();
+            }
+        }
         if(engineLogJob.valid() && engineLogJob.wait_for(0s)==std::future_status::ready){
             try {
                 engineLog=engineLogJob.get();
@@ -811,7 +870,7 @@ Action browserHome(const std::function<Status()>& poll,bool preview,Options& opt
                 updateError=updateCancel?"Update cancelled":e.what();
             }
         }
-        if(!preview && opts.automatic && status.update && launching.empty() && !updating && !closing && updateError.empty()){
+        if(!preview && !running && !minimized && opts.automatic && status.update && launching.empty() && !gameExiting && !updating && !closing && updateError.empty()){
             save();
             if(!beginUpdate(status)) return Action::Update;
         }
@@ -949,6 +1008,11 @@ Action browserHome(const std::function<Status()>& poll,bool preview,Options& opt
                 if(old!=input){if(edit==1) dirty=true;scroll=0;}
             }
         }
+        if(minimized && !updating && launching.empty()){
+            pollServers();
+            SDL_Delay(50);
+            continue;
+        }
         SDL_GetMouseState(&w.mx,&w.my);
         if(favoriteJob.valid() && favoriteJob.wait_for(0s)==std::future_status::ready) {
             try {
@@ -976,8 +1040,8 @@ Action browserHome(const std::function<Status()>& poll,bool preview,Options& opt
         bool copyEnter=!copyPopup.empty() && w.enter;
         int copyWheel=copyPopup.empty()?0:w.wheel;
         auto dropBounds=[&](int& x,int& y,int& panel,int& height){
-            if(drop==3){
-                panel=160;height=12+5*28;
+            if(drop==3 || drop==4){
+                panel=drop==4?188:160;height=12+(drop==4?3:5)*28;
                 x=std::clamp(dropX,8,viewW-panel-8);
                 y=std::min(dropY,viewH-height-8);
                 return;
@@ -1018,10 +1082,7 @@ Action browserHome(const std::function<Status()>& poll,bool preview,Options& opt
             if(w.hit(cx,cy,panel,height)){w.enter=w.click=false;w.wheel=0;}
         }
         if(!context.empty()){w.enter=w.click=false;w.wheel=0;}
-        for(auto& event:model.poll()){
-            note=event.first+(event.second==Event::Active?" is active":" has a free slot");
-            SDL_FlashWindow(w.window,SDL_FLASH_BRIEFLY);
-        }
+        pollServers();
         applyTheme();
         linkHover=false;
         SDL_SetRenderDrawBlendMode(w.r,SDL_BLENDMODE_NONE);
@@ -1044,6 +1105,7 @@ Action browserHome(const std::function<Status()>& poll,bool preview,Options& opt
             }
             if(page==i) box(pos,0,len,3,white);
             w.text(pos+11,29,tabs[i],page==i || hover?white:muted,13);
+            if(hints.hasNew(i)) w.rect(pos+len-9,21,6,6,3,white);
             if(hover && w.click){
                 if(i==0 && page==0) offset=0;
                 page=i;scroll=0;direct=false;favoriteAdd=false;focus(0);w.click=false;copyPopup.clear();drop=0;
@@ -1052,6 +1114,7 @@ Action browserHome(const std::function<Status()>& poll,bool preview,Options& opt
         }
         if(page!=shownPage){
             if(!preview && shownPage==1) model.stopPublic();
+            hints.leavePage();
             shownPage=page;
             if(page==5) engineLogTried=false;
             if(!preview){
@@ -1109,7 +1172,7 @@ Action browserHome(const std::function<Status()>& poll,bool preview,Options& opt
         if(direct) {
             field(16,top,270,2,typed,"Domain or IPv4, optional :port");
             bool starting=!launching.empty() && launching==typed;
-            if((button(294,top,94,starting?"Starting":"Connect",false,launching.empty() && !updating,!starting)||submitEdit==2) && launching.empty() && !updating){
+            if((button(294,top,94,starting?"Starting":"Connect",false,launching.empty() && !gameExiting && !updating,!starting)||submitEdit==2) && launching.empty() && !gameExiting && !updating){
                 if(typed.empty()) note="Enter a domain or IPv4 address";
                 else startLaunch({"--connect",typed});
             }
@@ -1436,10 +1499,11 @@ Action browserHome(const std::function<Status()>& poll,bool preview,Options& opt
                 w.rect(x,y,a,h,9,panel);
                 label(x+16,y+22,name,a-32,muted,13);
             };
-            auto toggle=[&](int x,int y,int a,string name,bool& flag,bool config){
+            auto toggle=[&](int x,int y,int a,string name,bool& flag,bool config,const Feature* feature=nullptr){
                 label(x+16,y+26,name,a-120,white);
                 if(button(x+a-90,y+5,74,flag?"On":"Off",flag)){
                     flag=!flag;
+                    if(feature) hints.acknowledge(*feature);
                     if(config) saveSettings(opts);else dirty=true;
                 }
             };
@@ -1451,8 +1515,10 @@ Action browserHome(const std::function<Status()>& poll,bool preview,Options& opt
                 if(n!=result) dirty=true;
                 return result;
             };
-            int leftContent=168+168+88+88+34;
+            int launchHeight=opts.launchMode==LaunchMode::Minimize?248:208;
+            int leftContent=launchHeight+168+88+88+34;
             int leftView=panelBottom-panelTop;
+            if(preview && SDL_getenv("QLA_PREVIEW_SCROLL")) settingsScroll=120;
             if(w.hit(left,panelTop,leftW+16,leftView)) settingsScroll-=w.wheel*40;
             settingsScroll=std::clamp(settingsScroll,0,std::max(0,leftContent-leftView));
             bool blockLeft=w.mx>=left && w.mx<left+leftW+16 && (w.my<panelTop || w.my>=panelBottom);
@@ -1461,11 +1527,31 @@ Action browserHome(const std::function<Status()>& poll,bool preview,Options& opt
             SDL_Rect leftClip{left,panelTop,leftW+16,leftView};
             SDL_SetRenderClipRect(w.r,&leftClip);
             int y=panelTop-settingsScroll;
-            section(left,y,leftW,156,"Launch");
+            bool seenChanged=false;
+            auto markRow=[&](const Feature& feature,int top,bool available=true){
+                if(available && hints.marked(feature)) w.rect(left+5,top+17,6,6,3,white);
+                bool visible=available && top>=panelTop && top+40<=panelBottom &&
+                    !preview && !drop && !updating && !minimized && launching.empty() &&
+                    (SDL_GetWindowFlags(w.window)&SDL_WINDOW_INPUT_FOCUS);
+                seenChanged|=hints.observe(feature,visible,SDL_GetTicks());
+            };
+            section(left,y,leftW,launchHeight-12,"Launch");
             toggle(left,y+32,leftW,"Start game through launcher",opts.viaLauncher,true);
             toggle(left,y+72,leftW,"Autoupdate",opts.automatic,true);
             toggle(left,y+112,leftW,"Vulkan renderer",opts.vulkan,true);
-            y+=168;
+            markRow(features::launchMode,y+152);
+            label(left+16,y+178,"On game start",leftW-220,white);
+            int modeX=left+leftW-204;
+            if(button(modeX,y+157,188,launchNames[int(opts.launchMode)],drop==4)){
+                drop=drop==4?0:4;dropX=modeX;dropY=y+189;
+            }
+            markRow(features::restoreOnExit,y+192,opts.launchMode==LaunchMode::Minimize);
+            if(opts.launchMode==LaunchMode::Minimize)
+                toggle(left,y+192,leftW,"Restore on game exit",opts.restoreOnExit,true,&features::restoreOnExit);
+            if(seenChanged){
+                try {saveSettings(opts);} catch(const std::exception& e){note=e.what();}
+            }
+            y+=launchHeight;
             section(left,y,leftW,156,"Servers");
             toggle(left,y+32,leftW,"Ignore bots",p.filter.ignoreBots,false);
             bool showLast=p.showLastPlayed;
@@ -1739,7 +1825,7 @@ Action browserHome(const std::function<Status()>& poll,bool preview,Options& opt
                     if(button(W-210,H-46,94,updatePaused?"Resume":"Pause",false,true,true)) updatePaused=!updatePaused;
                     if(button(W-106,H-46,90,"Cancel")) updateCancel=true;
                 }
-            } else if(button(W-106,H-46,90,"Retry",false,true,true)){
+            } else if(button(W-106,H-46,90,"Retry",false,!running,true)){
                 updateError.clear();
                 if(updateStatus.update) {
                     save();
@@ -1773,8 +1859,8 @@ Action browserHome(const std::function<Status()>& poll,bool preview,Options& opt
         }
         label(148,H-19,hovering?"Refresh servers (F5)":note.empty()?status.title:note,std::max(0,statusEnd-156),muted,13);
         label(serversX,H-19,std::to_string(model.entries.size())+" servers",120,muted,13);
-        if(button(W-110,H-39,94,"Play",false,true,true) && launching.empty() && !updating && !closing){save();launching="play";}
-        if(status.update && button(W-230,H-39,110,"Update",false,true,true)){
+        if(button(W-110,H-39,94,gameExiting?"Exiting":"Play",false,!gameExiting,true) && launching.empty() && !gameExiting && !updating && !closing){save();launching="play";}
+        if(status.update && button(W-230,H-39,110,"Update",false,!running,true)){
             save();
             if(!beginUpdate(status)) return Action::Update;
         }
@@ -1832,7 +1918,7 @@ Action browserHome(const std::function<Status()>& poll,bool preview,Options& opt
             if(menuClick) context.clear();
             if(!hideMenu){
                 bool full=s && s->capacity && s->occupied && *s->occupied>=*s->capacity;
-                if(item(launching.empty()?(full?"Connect (full)":"Connect"):"Starting",!full && launching.empty() && !updating)) connect(id);
+                if(item(launching.empty()?(full?"Connect (full)":"Connect"):"Starting",!full && launching.empty() && !gameExiting && !updating)) connect(id);
                 if(item(p.favorites.count(id)?"Remove from favorites":"Add to favorites")){
                     if(!p.favorites.erase(id)) p.favorites.insert(id);
                     dirty=true;refresh();
@@ -1870,21 +1956,27 @@ Action browserHome(const std::function<Status()>& poll,bool preview,Options& opt
                 }
             }
         }
-        if(drop==3){
+        if(drop==3 || drop==4){
+            bool modeMenu=drop==4;
             int panel=0,height=0,x=0,y=0;
             dropBounds(x,y,panel,height);
             w.rect(x,y,panel,height,8,popupBorder);
             w.rect(x+1,y+1,panel-2,height-2,7,popup);
             const char* names[]={"White","Graphite","Coal","Rose","Teal"};
             int ids[]={3,2,1,4,5};
-            for(int i=0;i<5;i++){
+            for(int i=0;i<(modeMenu?3:5);i++){
                 int ty=y+6+i*28;
-                bool on=p.theme==ids[i];
+                bool on=modeMenu?int(opts.launchMode)==i:p.theme==ids[i];
                 bool over=w.hit(x+6,ty,panel-12,26);
                 if(on || over) w.rect(x+6,ty,panel-12,26,6,on?selectedFill:popupHover);
-                label(x+14,ty+18,names[i],panel-28,white,13);
+                label(x+14,ty+18,modeMenu?launchNames[i]:names[i],panel-28,white,13);
                 if(dropClick && over){
-                    p.theme=ids[i];dirty=true;applyTheme();drop=0;dropClick=false;
+                    if(modeMenu){
+                        hints.acknowledge(features::launchMode);
+                        opts.launchMode=LaunchMode(i);
+                        saveSettings(opts);
+                    } else {p.theme=ids[i];dirty=true;applyTheme();}
+                    drop=0;dropClick=false;
                 }
             }
             if(drop && dropClick) drop=0;
@@ -1999,10 +2091,29 @@ Action browserHome(const std::function<Status()>& poll,bool preview,Options& opt
         }
         if(!args.empty() || launching=="play"){
             save();
-            w.playSplash(W,H,onStart);
-            restore.show=false;
-            SDL_HideWindow(compact.window);
-            return Action::Play;
+            bool connected=!args.empty();
+            try {
+                w.playSplash(W,H,onStart);
+                if(opts.launchMode==LaunchMode::Close){
+                    restore.show=false;
+                    return Action::Play;
+                }
+                running=true;
+                nextProbe=SDL_GetTicks()+500;
+                if(connected){
+                    history=launchHistory(opts.root);
+                    if(!history.empty()) p.lastServer=history.front();
+                }
+                restorePending=opts.launchMode==LaunchMode::Minimize && SDL_MinimizeWindow(w.window);
+                if(restorePending) trackClientFocus(true);
+                if(!restorePending && connected) refresh();
+            } catch(const std::exception& e){note=e.what();}
+            args.clear();
+            pendingArgs.clear();
+            launching.clear();
+            opts.launchServer.reset();
+            focus(0);
+            continue;
         }
         if(!launching.empty()) w.shade(W,H);
         if(w.click) focus(0);

@@ -35,6 +35,176 @@ void clipWindow(SDL_Window* window,int width,int height,int radius) {
 }
 #endif
 
+#ifdef _WIN32
+static DWORD launchedPid=0;
+static bool clientHadFocus=false;
+
+static void activateWindow(HWND window) {
+    ShowWindow(window,SW_RESTORE);
+    BringWindowToTop(window);
+    SetForegroundWindow(window);
+    auto foreground=GetForegroundWindow();
+    if(foreground && foreground!=window) {
+        auto current=GetCurrentThreadId();
+        auto other=GetWindowThreadProcessId(foreground,nullptr);
+        if(other && AttachThreadInput(current,other,TRUE)) {
+            SetForegroundWindow(window);
+            AttachThreadInput(current,other,FALSE);
+        }
+    }
+}
+#endif
+
+// Windows selects another foreground window as the game window disappears.
+// Remember focus while the game window is still visible, before process exit.
+void trackClientFocus(bool reset) {
+#ifdef _WIN32
+    static HWND lastClient=nullptr;
+    if(reset) lastClient=nullptr;
+    auto foreground=GetForegroundWindow();
+    DWORD pid=0;
+    if(foreground) GetWindowThreadProcessId(foreground,&pid);
+    if(pid && pid==launchedPid) lastClient=foreground;
+    else if(foreground && lastClient && IsWindowVisible(lastClient)) lastClient=nullptr;
+    clientHadFocus=lastClient!=nullptr;
+#else
+    (void)reset;
+#endif
+}
+
+void showLauncher(SDL_Window* window) {
+#ifdef _WIN32
+    auto hwnd=static_cast<HWND>(SDL_GetPointerProperty(SDL_GetWindowProperties(window),
+        SDL_PROP_WINDOW_WIN32_HWND_POINTER,nullptr));
+    if(hwnd){activateWindow(hwnd);return;}
+#endif
+    if(SDL_GetWindowFlags(window)&SDL_WINDOW_MINIMIZED) SDL_RestoreWindow(window);
+    SDL_RaiseWindow(window);
+}
+
+void restoreLauncher(SDL_Window* window,LauncherEvent event) {
+#ifdef _WIN32
+    auto hwnd=static_cast<HWND>(SDL_GetPointerProperty(SDL_GetWindowProperties(window),
+        SDL_PROP_WINDOW_WIN32_HWND_POINTER,nullptr));
+    if(hwnd) {
+        if(event==LauncherEvent::QuitActive || (event==LauncherEvent::None && clientHadFocus)) activateWindow(hwnd);
+        else ShowWindow(hwnd,SW_SHOWNOACTIVATE);
+        return;
+    }
+#endif
+    if(event==LauncherEvent::QuitBackground) SDL_RestoreWindow(window);
+    else showLauncher(window);
+}
+
+// A single per-session listener handles repeat launches and early game exits.
+// Only fixed commands are accepted. No paths or executable arguments cross this channel.
+namespace {
+#ifdef _WIN32
+struct Signal { LauncherEvent event; const wchar_t* name; HANDLE handle=nullptr; };
+Signal signals[]={
+    {LauncherEvent::Show,L"Local\\QLA-launcher-show"},
+    {LauncherEvent::Replace,L"Local\\QLA-launcher-replace"},
+    {LauncherEvent::QuitActive,L"Local\\QLA-launcher-quit-active"},
+    {LauncherEvent::QuitBackground,L"Local\\QLA-launcher-quit-background"}
+};
+#elif defined(__linux__)
+int listener=-1;
+sockaddr_un launcherAddress(){
+    sockaddr_un addr{};
+    addr.sun_family=AF_UNIX;
+    SDL_snprintf(addr.sun_path+1,sizeof(addr.sun_path)-1,"qla-launcher-%u",unsigned(getuid()));
+    return addr;
+}
+#endif
+
+bool signalLauncher(LauncherEvent event){
+#ifdef _WIN32
+    for(auto& s:signals) if(s.event==event){
+        auto handle=OpenEventW(EVENT_MODIFY_STATE,FALSE,s.name);
+        if(!handle) return false;
+        bool sent=SetEvent(handle)!=0;
+        CloseHandle(handle);
+        return sent;
+    }
+#elif defined(__linux__)
+    auto addr=launcherAddress();
+    int fd=socket(AF_UNIX,SOCK_DGRAM|SOCK_CLOEXEC,0);
+    if(fd<0) return false;
+    bool sent=sendto(fd,&event,1,MSG_DONTWAIT,(sockaddr*)&addr,sizeof(addr))==1;
+    close(fd);
+    return sent;
+#endif
+    return false;
+}
+}
+
+void releaseLauncher(){
+#ifdef _WIN32
+    for(auto& s:signals) if(s.handle){CloseHandle(s.handle);s.handle=nullptr;}
+#elif defined(__linux__)
+    if(listener>=0){close(listener);listener=-1;}
+#endif
+}
+
+bool claimLauncher(){
+#ifdef _WIN32
+    for(auto& s:signals){
+        s.handle=CreateEventW(nullptr,FALSE,FALSE,s.name);
+        auto existing=GetLastError()==ERROR_ALREADY_EXISTS;
+        require(s.handle!=nullptr,"Cannot create launcher event");
+        if(s.event==LauncherEvent::Show && existing){
+            SetEvent(s.handle);
+            releaseLauncher();
+            return false;
+        }
+    }
+#elif defined(__linux__)
+    auto addr=launcherAddress();
+    listener=socket(AF_UNIX,SOCK_DGRAM|SOCK_CLOEXEC|SOCK_NONBLOCK,0);
+    int enabled=1;
+    require(listener>=0 && setsockopt(listener,SOL_SOCKET,SO_PASSCRED,&enabled,sizeof(enabled))==0,
+            "Cannot create launcher socket");
+    if(bind(listener,(sockaddr*)&addr,sizeof(addr))<0){
+        bool busy=errno==EADDRINUSE;
+        releaseLauncher();
+        require(busy && signalLauncher(LauncherEvent::Show),"Cannot contact launcher");
+        return false;
+    }
+#endif
+    return true;
+}
+
+void retireLauncher(){
+    if(!signalLauncher(LauncherEvent::Replace)) return;
+    for(int i=0;i<100;i++){
+        SDL_Delay(50);
+        if(!signalLauncher(LauncherEvent::Replace)) return;
+    }
+    throw std::runtime_error("Close the running launcher and retry the upgrade");
+}
+
+LauncherEvent launcherEvent(){
+#ifdef _WIN32
+    for(auto& s:signals)
+        if(s.handle && WaitForSingleObject(s.handle,0)==WAIT_OBJECT_0) return s.event;
+#elif defined(__linux__)
+    if(listener<0) return LauncherEvent::None;
+    LauncherEvent event{};
+    iovec data{&event,1};
+    alignas(cmsghdr) char control[CMSG_SPACE(sizeof(ucred))]{};
+    msghdr msg{};
+    msg.msg_iov=&data;msg.msg_iovlen=1;
+    msg.msg_control=control;msg.msg_controllen=sizeof(control);
+    if(recvmsg(listener,&msg,MSG_DONTWAIT)==1){
+        auto c=CMSG_FIRSTHDR(&msg);
+        if(c && c->cmsg_level==SOL_SOCKET && c->cmsg_type==SCM_CREDENTIALS &&
+           c->cmsg_len>=CMSG_LEN(sizeof(ucred)) && reinterpret_cast<ucred*>(CMSG_DATA(c))->uid==getuid())
+            return event;
+    }
+#endif
+    return LauncherEvent::None;
+}
+
 // Directory junctions on Windows are not necessarily reported as symlinks.
 bool linked(const fs::path& path) {
 #ifdef _WIN32
@@ -351,7 +521,6 @@ void shortcut(const fs::path& root) {
 }
 
 #ifdef _WIN32
-static DWORD launchedPid=0;
 static HWND clientWindow=nullptr;
 static BOOL CALLBACK findClientWindow(HWND hwnd,LPARAM) {
     DWORD pid=0;
@@ -368,22 +537,12 @@ static void raiseClientWindow() {
         if(!clientWindow) Sleep(25);
     }
     if(!clientWindow) return;
-    ShowWindow(clientWindow,SW_RESTORE);
-    BringWindowToTop(clientWindow);
-    SetForegroundWindow(clientWindow);
-    auto foreground=GetForegroundWindow();
-    if(foreground!=clientWindow) {
-        auto current=GetCurrentThreadId();
-        auto other=GetWindowThreadProcessId(foreground,nullptr);
-        AttachThreadInput(current,other,TRUE);
-        SetForegroundWindow(clientWindow);
-        AttachThreadInput(current,other,FALSE);
-    }
+    activateWindow(clientWindow);
     clientWindow=nullptr;
 }
 #endif
 
-void launch(const fs::path& exe,const vector<string>& args) {
+static SDL_Process* spawnProcess(const fs::path& exe,const vector<string>& args) {
     require(safeClient(exe),"Cannot start a missing or linked executable");
     fs::current_path(exe.parent_path());
     SDL_SetEnvironmentVariable(SDL_GetEnvironment(),"QLA_LAUNCHER","1",true);
@@ -408,7 +567,23 @@ void launch(const fs::path& exe,const vector<string>& args) {
     launchedPid=DWORD(SDL_GetNumberProperty(SDL_GetProcessProperties(child),SDL_PROP_PROCESS_PID_NUMBER,0));
     if(launchedPid) AllowSetForegroundWindow(launchedPid);
 #endif
-    SDL_DestroyProcess(child);
+    return child;
+}
+
+void launch(const fs::path& exe,const vector<string>& args) {
+    SDL_DestroyProcess(spawnProcess(exe,args));
+}
+
+// Only track game processes. Destroying the handle leaves the game running.
+static std::unique_ptr<SDL_Process,decltype(&SDL_DestroyProcess)> clientProcess(nullptr,SDL_DestroyProcess);
+
+void launchClient(const fs::path& exe,const vector<string>& args) {
+    clientProcess.reset(spawnProcess(exe,args));
+}
+
+bool clientRunning() {
+    if(clientProcess && SDL_WaitProcess(clientProcess.get(),false,nullptr)) clientProcess.reset();
+    return clientProcess || gameLocked() || gameAlive();
 }
 
 void focusClient(const fs::path&) {

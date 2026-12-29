@@ -40,6 +40,16 @@ For an installed game the resizable browser opens on Home. The last played serve
 
 By default, starting `qla` or `qla-vulkan` opens the launcher first. Settings → **Start game through launcher** can turn that off, so the game starts directly and updates stay in `qla-launcher`. Autoupdate installs a signed game or launcher update without pressing Update. It does not start the game.
 
+By default, the launcher minimizes to the taskbar when you play or connect and restores the server browser when the game exits. This also applies to existing installations. In **Settings → Launch → On game start**, choose **Keep open** or **Close launcher** to change this behavior. Turn off **Restore on game exit** to leave the launcher minimized. Closing the launcher manually leaves the game running.
+
+Opening the launcher again brings the existing window forward. A newer downloaded launcher still offers to upgrade the installed copy. Accepting the upgrade closes the old launcher before replacement. Finish the game and any pending updates before upgrading manually.
+
+On Quit, compatible clients notify the launcher as soon as the game window closes. Play, Connect and updates wait for the process to finish. Older clients and crashes use process-exit detection.
+
+After an upgrade, dots mark new settings. A setting counts as seen after two seconds in view or as soon as you use it. Its dot stays until you leave the page. Fresh installations start without dots.
+
+While minimized, the browser pauses rendering and regular server scans. Servers with active alerts still use the configured refresh interval. Updates wait until the game exits and the launcher is visible.
+
 Use F5 or the refresh icon in the top bar to refresh the current page. On Servers that reloads the public directory. In Servers, Q3A addresses sharing a cleaned name, mode and map appear as one row. Click the xN badge to open a list of the copies under the click and pick an endpoint. Favorites and History keep individual addresses. Servers reporting Players_Red and Players_Blue in Q3A status replies show two team columns.
 
 Right-click a server row or card to connect, manage favorites and pins, set an alert, copy the game address or hide servers. Hide can match a single game and query endpoint, an IP across all ports, or an exact name without Quake colors. Rules only affect Servers. Remove individual rules under Settings → Ignore list.

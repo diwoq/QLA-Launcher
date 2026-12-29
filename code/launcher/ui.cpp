@@ -1,4 +1,5 @@
 #include "launcher.h"
+#include "feature_hints.h"
 #include "server_model.h"
 #include <json.hpp>
 #include <miniz.h>
@@ -60,13 +61,15 @@ struct Window {
     int paneX() const {return wizard?rail+24:margin;}
     int paneRight() const {return right;}
     int paneW() const {return paneRight()-paneX();}
-    Window(bool browser=false) {
+    Window(bool browser=false,bool minimized=false) {
         require(SDL_Init(SDL_INIT_VIDEO),SDL_GetError());
         require(stbtt_InitFont(&font,fontData,0),"Roboto Mono");
         require(stbtt_InitFont(&display,displayData,0),"Outfit");
         if(browser) {
-            window=SDL_CreateWindow("QLA Launcher",1080,640,SDL_WINDOW_RESIZABLE|SDL_WINDOW_BORDERLESS|SDL_WINDOW_TRANSPARENT);
-            if(!window) window=SDL_CreateWindow("QLA Launcher",1080,640,SDL_WINDOW_RESIZABLE|SDL_WINDOW_BORDERLESS);
+            SDL_WindowFlags flags=SDL_WINDOW_RESIZABLE|SDL_WINDOW_BORDERLESS;
+            if(minimized) flags|=SDL_WINDOW_MINIMIZED;
+            window=SDL_CreateWindow("QLA Launcher",1080,640,flags|SDL_WINDOW_TRANSPARENT);
+            if(!window) window=SDL_CreateWindow("QLA Launcher",1080,640,flags);
             require(window,SDL_GetError());
             SDL_SetWindowMinimumSize(window,1040,560);
             QLA_SetWindowIcon(window);
@@ -94,7 +97,7 @@ struct Window {
             require(r,SDL_GetError());
             loadMark();
             vsync=SDL_SetRenderVSync(r,1);
-            SDL_RaiseWindow(window);
+            if(!minimized) SDL_RaiseWindow(window);
             return;
         }
         window=SDL_CreateWindow("QLA Launcher",width,height,SDL_WINDOW_HIDDEN|SDL_WINDOW_TRANSPARENT|SDL_WINDOW_BORDERLESS);
@@ -409,6 +412,9 @@ struct Window {
     }
     void frame(bool closable=true) {
         SDL_Delay(16);
+        auto request=launcherEvent();
+        if(request==LauncherEvent::Show) showLauncher(window);
+        if(request==LauncherEvent::Replace) quit=true;
         click=enter=false;
         wheel=0;
         SDL_Event e;
@@ -524,7 +530,6 @@ struct Window {
             if(!vsync) SDL_Delay(16);
         }
         if(!launched && start) start();
-        SDL_HideWindow(window);
     }
 };
 // One native window for all screens. Create it lazily so forwarding and
@@ -773,7 +778,9 @@ Action home(const std::function<Status()>& poll,bool playable,Options& opts,
         }
         if(playable && (w.action("Play",!(installing && status.update)) || (!status.fresh && w.enter))) starting=true;
         if(starting) {
-            w.playSplash(width,height,start);
+            try { w.playSplash(width,height,start); }
+            catch(const std::exception& e){starting=false;notify(e.what());continue;}
+            SDL_HideWindow(w.window);
             return Action::Play;
         }
         SDL_RenderPresent(w.r);

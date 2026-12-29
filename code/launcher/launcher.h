@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <optional>
+#include <set>
 
 namespace fs = std::filesystem;
 using namespace std::string_literals;
@@ -70,10 +71,25 @@ string clientVersion(const fs::path&);
 void shortcut(const fs::path&);
 void launch(const fs::path&, const vector<string>&);
 void focusClient(const fs::path&);
+void launchClient(const fs::path&, const vector<string>&);
+bool clientRunning();
+enum class LauncherEvent : char { None, Show='S', Replace='R', QuitActive='Q', QuitBackground='B' };
+bool claimLauncher();
+void releaseLauncher();
+void retireLauncher();
+LauncherEvent launcherEvent();
+struct SDL_Window;
+void showLauncher(SDL_Window* window);
+void restoreLauncher(SDL_Window* window,LauncherEvent event);
+void trackClientFocus(bool reset);
 bool gameAlive();
 bool gameLocked();
 bool gameConnect(const string& address);
+enum class LaunchMode { Minimize, KeepOpen, Close };
 struct Options {
+    LaunchMode launchMode=LaunchMode::Minimize;
+    bool restoreOnExit=true;
+    std::set<string> seenFeatures;
     fs::path root;
     bool vulkan=true, desktop=true, automatic=false, viaLauncher=true;
     std::optional<servers::Snapshot> launchServer;
@@ -102,7 +118,7 @@ Action home(const std::function<Status()>& poll,bool playable,Options&,
 Action browserHome(const std::function<Status()>&,bool,Options&,vector<string>&,
                    const std::function<void()>& start={},
                    const std::function<bool(Progress)>& install={},
-                   const std::function<void()>& recheck={});
+                   const std::function<void()>& recheck={},bool started=false);
 inline bool safeClient(const fs::path& file) {
     std::error_code ec;
     return fs::is_regular_file(file,ec) && !ec && !linked(file);

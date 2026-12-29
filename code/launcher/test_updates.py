@@ -50,7 +50,7 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run([manual/binary_name,"--attach",manual],cwd=base,check=True)
     assert (manual/client).read_bytes()==b"existing client"
     assert (manual/("qla-launcher.exe" if windows else "qla-launcher")).read_bytes()==exe.read_bytes()
-    assert (manual/"launcher.json").is_file()
+    assert set(json.loads((manual/"launcher.json").read_text())["seenFeatures"]) >= {"launchMode", "restoreOnExit"}
 
     def release(serial, binary=exe):
         archive = base/"client.zip"
@@ -128,12 +128,16 @@ with tempfile.TemporaryDirectory() as tmp:
     run(["assets"], mode="update")
     files[pak] = pack({"qla_default.cfg": b"changed"})
     prefs = root/"launcher.json"
-    prefs.write_text(json.dumps(dict(json.loads(prefs.read_text()), auto=True, vulkan=True)))
+    legacy = json.loads(prefs.read_text())
+    assert set(legacy.pop("seenFeatures")) >= {"launchMode", "restoreOnExit"}
+    prefs.write_text(json.dumps(dict(legacy, auto=True, vulkan=True)))
     subprocess.run([exe, "--server-history", root], check=True)
     release(2)
     run(["assets"])
     updated = json.loads(prefs.read_text())
     assert updated["auto"] and updated["vulkan"] and updated["serial"]==2
+    assert set(updated["seenFeatures"]) == {"launchMode", "restoreOnExit"}
+    assert updated["launchMode"]=="minimize" and not updated["restoreOnExit"]
     assert updated["serverLaunches"][-1]["address"] == "127.0.0.1:27960"
     for part, name in [("vm","baseq3/iobin.pk3"), ("dependencies","SDL3.dll" if windows else "libSDL3.so.0"),
                        ("renderers","vulkan"+arch+ext)]:

@@ -3,6 +3,7 @@
 #include "main.cpp"
 #include "server_model.h"
 #include <iostream>
+#include <future>
 #include <atomic>
 #include <mutex>
 #ifdef _WIN32
@@ -26,6 +27,123 @@ static void snapshot(const char* name) {
 
 int main(int argc,char** argv) {
     try {
+        if(argc==2 && string(argv[1])=="--instance-child"){
+            require(!claimLauncher(),"Duplicate launcher acquired listener");
+            return 0;
+        }
+        if(argc==2 && string(argv[1])=="--instance-test"){
+            require(claimLauncher(),"Close the running launcher before this test");
+            auto self=fs::canonical(fs::u8path(argv[0])).u8string();
+            const char* command[]={self.c_str(),"--instance-child",nullptr};
+            auto child=SDL_CreateProcess(command,false);
+            require(child!=nullptr,SDL_GetError());
+            int code=-1;
+            bool done=SDL_WaitProcess(child,true,&code);
+            SDL_DestroyProcess(child);
+            require(done && code==0 && launcherEvent()==LauncherEvent::Show,"Missing activation");
+            require(launcherEvent()==LauncherEvent::None,"Activation repeated");
+            auto upgrade=std::async(std::launch::async,retireLauncher);
+            auto deadline=SDL_GetTicks()+3000;
+            while(launcherEvent()!=LauncherEvent::Replace){
+                require(SDL_GetTicks()<deadline,"Missing upgrade handoff");
+                SDL_Delay(10);
+            }
+            releaseLauncher();
+            upgrade.get();
+            require(claimLauncher(),"Upgrade did not release listener");
+            releaseLauncher();
+            return 0;
+        }
+        if(argc==2 && string(argv[1])=="--mock-client"){
+            SDL_Delay(1300);
+            return 0;
+        }
+        if((argc==3 || argc==4) && string(argv[1])=="--launch-test"){
+            Options opts;
+            opts.root=fs::absolute(fs::u8path(argv[2]));
+            auto self=fs::absolute(fs::u8path(argv[0]));
+            vector<string> args={"--reconnect"};
+            int launches=0;
+            bool minimized=false;
+            auto deadline=SDL_GetTicks()+(argc==4?30000:8000);
+            require(claimLauncher(),"Another launcher is running");
+            bool focused=false;
+            bool early=false;
+#ifdef _WIN32
+            bool switchAway=argc==4 && SDL_getenv("QLA_TEST_SWITCH_AWAY") && *SDL_getenv("QLA_TEST_SWITCH_AWAY");
+            HWND other=nullptr;
+            Uint64 gameActive=0;
+#endif
+            auto action=browserHome([&]{
+                require(SDL_GetTicks()<deadline,"Timed out waiting for restore");
+                int count=0;
+                auto windows=SDL_GetWindows(&count);
+                bool down=false;
+                for(int i=0;i<count;i++) down|=(SDL_GetWindowFlags(windows[i])&SDL_WINDOW_MINIMIZED)!=0;
+                SDL_free(windows);
+                if(down) minimized=true;
+#ifdef _WIN32
+                if(argc==4 && down && !other){
+                    auto fg=GetForegroundWindow();
+                    wchar_t title[32]={};
+                    if(fg) GetWindowTextW(fg,title,32);
+                    if(std::wstring(title)==L"QLA"){
+                        if(!gameActive){
+                            gameActive=SDL_GetTicks();
+                            std::cout<<"Game in foreground"<<std::endl;
+                        }
+                        if(switchAway && SDL_GetTicks()-gameActive>500){
+                            other=CreateWindowW(L"STATIC",L"Focus test",WS_OVERLAPPEDWINDOW|WS_VISIBLE,
+                                100,100,320,180,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+                            require(other && SetForegroundWindow(other),"Could not switch windows");
+                        }
+                    }
+                }
+#endif
+                if(minimized && !down){
+                    if(argc==4 && !early){
+                        early=clientRunning();
+                        std::cout<<"Restored before process exit: "<<early<<std::endl;
+                        focused=SDL_GetKeyboardFocus()!=nullptr;
+#ifdef _WIN32
+                        auto active=GetForegroundWindow();
+                        auto keyboard=SDL_GetKeyboardFocus();
+                        focused=keyboard && active==SDL_GetPointerProperty(SDL_GetWindowProperties(keyboard),
+                            SDL_PROP_WINDOW_WIN32_HWND_POINTER,nullptr);
+                        if(switchAway){
+                            require(other && active==other,"Launcher took focus from another window");
+                            DestroyWindow(other);
+                            std::cout<<"Other window kept focus"<<std::endl;
+                        }
+#endif
+                        std::cout<<"Launcher keyboard focus after quit: "<<focused<<std::endl;
+                    }
+                    if(argc==4 && clientRunning()) return Status::unavailable(true);
+                    require(!clientRunning() && args.empty(),"Restored before exit or left stale arguments");
+                    opts.launchMode=LaunchMode::Close;
+                    args={"--connect","127.0.0.1"};
+                }
+                return Status::unavailable(true);
+            },false,opts,args,[&]{
+                if(++launches!=1) return;
+                if(argc==4){
+                    auto game=fs::absolute(fs::u8path(argv[3]));
+                    require(!clientRunning(),"Close the existing game before testing");
+                    launchClient(game,{"+set","fs_homepath",opts.root.u8string(),"+set","r_fullscreen","0",
+                        "+set","com_maxfps","60","+wait","180","+quit"});
+                    focusClient(game);
+                } else launchClient(self,{"--mock-client"});
+            });
+#ifdef _WIN32
+            require(argc!=4 || gameActive,"Game was never in foreground");
+            require(argc!=4 || focused!=switchAway,"Unexpected foreground window after quit");
+#else
+            require(argc!=4 || focused,"Launcher did not regain keyboard focus");
+#endif
+            releaseLauncher();
+            require(minimized && launches==2 && action==Action::Play,"Launch lifecycle");
+            return 0;
+        }
         if(argc==3 && string(argv[1])=="--browser-preview"){
             Options opts;
             opts.root=fs::u8path(argv[2]);
@@ -43,6 +161,34 @@ int main(int argc,char** argv) {
         }
         if(argc==3 && string(argv[1])=="--server-history") {
             auto root=fs::u8path(argv[2]);
+            Options options;
+            options.root=root;
+            loadSettings(options);
+            require(options.launchMode==LaunchMode::Minimize && options.restoreOnExit,"Legacy launch defaults");
+            FeatureHints hints(options);
+            require(hints.hasNew(4) && !hints.hasNew(1),"Legacy settings indicator");
+            auto& modeFeature=features::launchMode;
+            require(!hints.observe(modeFeature,true,0) && !hints.observe(modeFeature,false,1900) &&
+                    !hints.observe(modeFeature,true,2000) && !hints.observe(modeFeature,true,3999) &&
+                    hints.observe(modeFeature,true,4000),"Continuous viewing required");
+            require(hints.marked(modeFeature) && hints.hasNew(4),"Keep marker while reading");
+            hints.leavePage();
+            require(!hints.marked(modeFeature),"Clear marker on page exit");
+            options.launchMode=LaunchMode::KeepOpen;
+            require(!hints.hasNew(4),"Hidden setting must not keep tab marked");
+            options.launchMode=LaunchMode::Minimize;
+            require(hints.hasNew(4) && hints.acknowledge(features::restoreOnExit) &&
+                    !hints.hasNew(4),"Immediate acknowledgment");
+            for(auto mode:{LaunchMode::KeepOpen,LaunchMode::Close,LaunchMode::Minimize}){
+                options.launchMode=mode;
+                options.restoreOnExit=false;
+                saveSettings(options);
+                Options copy;
+                copy.root=root;
+                loadSettings(copy);
+                require(!FeatureHints(copy).hasNew(4),"Seen features persisted");
+                require(copy.launchMode==mode && !copy.restoreOnExit,"Launch settings round trip");
+            }
             servers::Snapshot s{};
             s.query=requestedServer(root,{"--connect","127.0.0.1:27961"});
             s.game=servers::Game::QL;

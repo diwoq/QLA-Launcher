@@ -1,4 +1,5 @@
 #include "launcher.h"
+#include "feature_hints.h"
 #include "servers.h"
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
@@ -273,6 +274,7 @@ bool install(const Json& manifest,const Plan& plan,const fs::path& root,
         // Auto can change while the download is running.
         require(!linked(root/"baseq3"),"Unexpected baseq3 link");
         auto config=readConfig(root);
+        if(!presentFile(root/configName)) config["seenFeatures"]=features::current();
         config.update(record);
         names.push_back(configName);
         auto contents=config.dump(2);
@@ -330,6 +332,12 @@ fs::path preferredRoot(const fs::path& dir,const vector<fs::path>& candidates) {
 
 void loadSettings(Options& opts) {
     auto saved=readConfig(opts.root);
+    opts.seenFeatures.clear();
+    if(saved["seenFeatures"].is_array())
+        for(auto& id:saved["seenFeatures"]) if(id.is_string()) opts.seenFeatures.insert(id.get<string>());
+    auto mode=saved["launchMode"];
+    opts.launchMode=mode=="close"?LaunchMode::Close:mode=="keepOpen"?LaunchMode::KeepOpen:LaunchMode::Minimize;
+    opts.restoreOnExit=saved["restoreOnExit"]!=false;
     if(saved["vulkan"].is_boolean()) opts.vulkan=saved["vulkan"].get<bool>();
     if(saved["auto"].is_boolean()) opts.automatic=saved["auto"].get<bool>();
     if(saved["viaLauncher"].is_boolean()) opts.viaLauncher=saved["viaLauncher"].get<bool>();
@@ -337,6 +345,10 @@ void loadSettings(Options& opts) {
 
 void saveSettings(const Options& opts) {
     auto saved=readConfig(opts.root);
+    if(!presentFile(opts.root/configName)) saved["seenFeatures"]=features::current();
+    else if(!opts.seenFeatures.empty()) saved["seenFeatures"]=opts.seenFeatures;
+    saved["launchMode"]=opts.launchMode==LaunchMode::Close?"close":opts.launchMode==LaunchMode::KeepOpen?"keepOpen":"minimize";
+    saved["restoreOnExit"]=opts.restoreOnExit;
     saved["vulkan"]=opts.vulkan;
     saved["auto"]=opts.automatic;
     saved["viaLauncher"]=opts.viaLauncher;
@@ -463,6 +475,9 @@ bool forwardLauncher(const fs::path& root,const fs::path& self,const vector<stri
     if(!confirm(dest,installed,build)) return true;
 
     auto guard=lockInstall(root);
+#ifndef QLA_TEST
+    retireLauncher();
+#endif
     auto stage=root/(".qla-upgrade-"+std::to_string(SDL_GetPerformanceCounter()));
     require(fs::create_directory(stage),"Cannot prepare launcher update");
     auto backup=stage/"previous";
@@ -534,7 +549,10 @@ int main(int argc,char** argv) {
             if(!presentFile(handoff/launcher) && presentFile(dir/launcher)) handoff=dir;
             require(resumeUpdate(handoff,argv[2],probe?argv[3]:""),"Updated launcher did not start");
         }
+        // An external build must get its upgrade prompt before single-instance routing.
         if(!resumed && forward()) return 0;
+        if(!claimLauncher()) return 0;
+        struct ListenerGuard { ~ListenerGuard(){releaseLauncher();} } listenerGuard;
         bool configured=!opts.root.empty() && presentFile(opts.root/launcher) &&
             presentFile(opts.root/configName);
         const bool offline=!hasClient(opts.root) && presentFile(dir/"manifest.json") &&
@@ -542,11 +560,14 @@ int main(int argc,char** argv) {
         if(!configured && !resumed) {
             if(!setupDialog(opts)) return 0;
             opts.root=fs::canonical(opts.root);
-            if(forward()) return 0;
+            releaseLauncher();
+            if(forward() || !claimLauncher()) return 0;
+            if(!presentFile(opts.root/configName)) opts.seenFeatures=features::current();
             if(!offline || hasClient(opts.root)) {
                 attachLauncher(opts,self);
                 std::error_code ec;
                 if(!fs::equivalent(self,opts.root/launcher,ec) || ec) {
+                    releaseLauncher();
                     launch(opts.root/launcher,original);
                     return 0;
                 }
@@ -571,26 +592,34 @@ int main(int argc,char** argv) {
                     servers::identify(requestedServer(opts.root,args),std::chrono::milliseconds(1500));
                 opts.launchServer.reset();
                 auto address=servers::connectArguments(server).back();
-                if(gameAlive() || gameLocked()) {
+                if(clientRunning()) {
                     try {
                         require(gameConnect(address),"The running game did not accept the server address");
                     } catch(const std::exception&) {
                         require(gameAlive(),"Close QLA or update the client to switch servers");
                         throw;
                     }
-                } else launch(client,servers::connectArguments(server));
+                } else launchClient(client,servers::connectArguments(server));
                 try { recordServerLaunch(opts.root,server); }
                 catch(const std::exception& e){ SDL_Log("Could not save server history: %s",e.what()); }
-            } else if(gameAlive() || gameLocked()) {
+            } else if(clientRunning()) {
                 // Keep the current client and only bring its window forward.
-            } else launch(client,args);
+            } else launchClient(client,args);
             focusClient(client);
+            renderer.clear();
+            original.clear();
         };
         std::function<bool(Progress)> installUpdate;
         std::function<void()> restartCheck;
         auto home=[&](const std::function<Status()>& poll,bool playable,Options& options){
-            if(!playable || !args.empty()) return ::home(poll,playable,options,play,restartCheck,installUpdate);
-            return browserHome(poll,false,options,args,play,installUpdate,restartCheck);
+            bool started=false;
+            if(!playable || !args.empty()) {
+                auto result=::home(poll,playable,options,play,restartCheck,installUpdate);
+                if(result!=Action::Play || options.launchMode==LaunchMode::Close) return result;
+                args.clear();
+                started=true;
+            }
+            return browserHome(poll,false,options,args,play,installUpdate,restartCheck,started);
         };
         if(configured && !linked(opts.root/configName)) {
             try {loadSettings(opts);}
@@ -708,7 +737,7 @@ int main(int argc,char** argv) {
             if(!status.error && !status.update && status.available!="-" && configured &&
                (!local.contains("serial") || local.at("serial")!=manifest.at("serial"))) {
                 // Adopting a matching manual installation needs no downloads.
-                auto record=local;
+                auto record=readConfig(opts.root);
                 record["auto"]=opts.automatic;
                 record["vulkan"]=opts.vulkan;
                 record["viaLauncher"]=opts.viaLauncher;
@@ -735,6 +764,7 @@ int main(int argc,char** argv) {
             auto dest=opts.root/launcher;
             std::error_code ec;
             if(safeClient(dest) && (!fs::equivalent(self,dest,ec) || ec)) {
+                releaseLauncher();
                 launch(dest,original);
                 return 0;
             }
