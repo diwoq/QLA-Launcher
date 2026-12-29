@@ -1,5 +1,14 @@
 # QLA Launcher changelog
 
+## 1.0.5 (2026-12-29)
+
+- Dots on Settings and new options highlight changes after an upgrade. The launcher remembers which options have been seen.
+- Opening the launcher again brings its window forward. Newer downloaded builds can still upgrade the installed launcher.
+- Compatible clients notify the launcher on Quit so it can restore before the game process finishes.
+- The launcher now minimizes to the taskbar on Play or Connect and restores the server browser when the game exits. Settings can disable automatic restoration, keep the launcher open or close it on launch.
+- Minimized launchers pause rendering and regular server scans while keeping server alerts active.
+- Scrolling through Settings no longer draws controls over the navigation bar.
+
 ## 1.0.4 (2026-12-26)
 
 - The QL browser now gets its server list from Steam on x64. If Steam is unavailable or returns no usable addresses, the browser uses QuakeHub and shows a source link.
