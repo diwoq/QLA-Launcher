@@ -1,5 +1,9 @@
 # QLA Launcher changelog
 
+## 1.0.6 (2026-12-29)
+
+- Fixed GPU usage while minimized. The launcher now stops rendering during setup, downloads, updates and server connections while background tasks continue.
+
 ## 1.0.5 (2026-12-29)
 
 - Dots on Settings and new options highlight changes after an upgrade. The launcher remembers which options have been seen.

@@ -54,6 +54,24 @@ int main(int argc,char** argv) {
             releaseLauncher();
             return 0;
         }
+        if(argc==3 && string(argv[1])=="--gpu-test"){
+            // Exercise the real browser update loop without network or installation.
+            Options opts;
+            opts.root=fs::absolute(fs::u8path(argv[2]));
+            opts.automatic=true;
+            vector<string> args;
+            auto deadline=SDL_GetTicks()+30000;
+            browserHome([&]{
+                return Status{"Update available","Test",false,true,"1","2",100};
+            },false,opts,args,{},[&](Progress report){
+                while(SDL_GetTicks()<deadline){
+                    SDL_Delay(100);
+                    report(1);
+                }
+                return true;
+            });
+            return 0;
+        }
         if(argc==2 && string(argv[1])=="--mock-client"){
             SDL_Delay(1300);
             return 0;

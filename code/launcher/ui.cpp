@@ -410,8 +410,12 @@ struct Window {
         }
         SDL_SetRenderClipRect(r,nullptr);
     }
-    void frame(bool closable=true) {
-        SDL_Delay(16);
+    bool minimized() const {
+        return (SDL_GetWindowFlags(window)&SDL_WINDOW_MINIMIZED)!=0;
+    }
+    bool frame(bool closable=true) {
+        if(minimized()) SDL_WaitEventTimeout(nullptr,100);
+        else SDL_Delay(16);
         auto request=launcherEvent();
         if(request==LauncherEvent::Show) showLauncher(window);
         if(request==LauncherEvent::Replace) quit=true;
@@ -429,7 +433,13 @@ struct Window {
                 my=e.button.y;
             }
         }
+        if(minimized()) return false;
         if(!click) SDL_GetMouseState(&mx,&my);
+        bool minimize=hit(width-88,8,36);
+        if(click && minimize){
+            click=false;
+            if(SDL_MinimizeWindow(window)) return false;
+        }
         SDL_SetRenderDrawColor(r,0,0,0,0);
         SDL_RenderClear(r);
         SDL_RenderTexture(r,background,nullptr,nullptr);
@@ -448,10 +458,8 @@ struct Window {
                 text(24,y+20,names[i],on||done?0xf0f0f0:0xa3a3a3,13);
             }
         }
-        bool minimize=hit(width-88,8,36);
         if(minimize) rect(width-85,10,30,30,8,0x2a2a2a);
         icon(Icon::Minimize,width-70,25,0xf0f0f0);
-        if(click && minimize) {SDL_MinimizeWindow(window);click=false;}
         if(closable) {
             bool over=hit(width-46,8,36);
             if(over) rect(width-43,10,30,30,8,0x2a2a2a);
@@ -460,6 +468,7 @@ struct Window {
         }
         punchCorners(width,height,corner);
         frameBorder(width,height,corner,0x333333);
+        return true;
     }
     void shade(int W,int H) {
         SDL_BlendMode previous=SDL_BLENDMODE_NONE;
@@ -517,6 +526,7 @@ struct Window {
         bool launched=false;
         while(true) {
             SDL_PumpEvents();
+            if(minimized()) break;
             SDL_SetRenderDrawColor(r,17,17,17,255);
             SDL_RenderClear(r);
             shade(W,H);
@@ -596,7 +606,7 @@ void notify(const string& msg) {
     for(char& c:message) if(c=='\n' || c=='\r' || c=='\t') c=' ';
     for(;;) {
         w.wizard=false;
-        w.frame();
+        if(!w.frame()){if(w.quit) return; continue;}
         w.text(w.paneX(),78,"Something went wrong",0xf0f0f0,20);
         w.lines(message,118,6,scroll);
         if(w.quit || w.enter || w.action("OK",true)) {
@@ -627,7 +637,7 @@ ImportResult importOffer(const fs::path& root,const fs::path& selected,bool manu
                 else copyPacks(plan,[&](size_t n){count+=n;});
             });
             while(job.wait_for(std::chrono::milliseconds(0))!=std::future_status::ready) {
-                w.frame(scanning);
+                if(!w.frame(scanning)) continue;
                 w.summary(scanning?"Looking for original packs":"Importing Quake III Arena packs",
                     scanning?"Checking SHA-256":"Copying verified packs to q3a/");
                 w.progress(scanning || !plan.bytes?-1:int(count.load()*100/plan.bytes));
@@ -647,7 +657,7 @@ ImportResult importOffer(const fs::path& root,const fs::path& selected,bool manu
         }
         bool complete=plan.installed+plan.conflicts==9;
         if(!manual && complete) return ImportResult::Done;
-        w.frame();
+        if(!w.frame()){if(w.quit) return ImportResult::Closed; continue;}
         if(w.quit) return ImportResult::Closed;
         if(returnAt || complete) {
             w.summary(returnAt?"Import complete":plan.conflicts?"Existing files kept":"All 9 packs verified",
@@ -725,7 +735,7 @@ Action home(const std::function<Status()>& poll,bool playable,Options& opts,
         else if(!deadline) deadline=SDL_GetTicks()+1000;
         auto now=SDL_GetTicks();
         int percent=deadline?int(100-std::min<Uint64>(1000,deadline>now?deadline-now:0)/10):0;
-        w.frame();
+        if(!w.frame()){if(w.quit) return Action::Quit; continue;}
         if(w.quit) {SDL_HideWindow(w.window); return Action::Quit;}
         if(!playable && !status.error && status.update) {
             if(auto result=startInstall(status)) return *result;
@@ -815,7 +825,7 @@ bool confirmUpgrade(const fs::path& dest,const string& installed,const string& i
     for(;;) {
         w.wizard=true;
         w.step=1;
-        w.frame();
+        if(!w.frame()){if(w.quit) return false; continue;}
         if(w.quit || w.action("Cancel",false)) return false;
         w.summary("Update installed launcher?","The copy in the game folder will be replaced.");
         w.lines(dest.u8string(),128,2,scroll);
@@ -835,7 +845,7 @@ bool setupDialog(Options& opts) {
     int scroll=0;
     bool invalid=false;
     while(true) {
-        w.frame();
+        if(!w.frame()){if(w.quit) return false; continue;}
         bool changed=false;
         w.summary("Install Launcher in this folder.","");
         if(!folderBox(w,opts.root,"Select your Quake Live folder",scroll,changed,118)) continue;
@@ -891,7 +901,10 @@ bool transfer(const std::function<void(Progress)>& task,size_t total,const Statu
         if(!paused) active+=now-last;
         last=now;
         double rate=active?bytes*1000./active:0;
-        w.frame(!installing);
+        if(!w.frame(!installing)){
+            if(w.quit && !installing) cancel=true;
+            continue;
+        }
         w.summary(paused?"Paused":installing?"Installing":pct==100?"Verifying files":
             status.fresh?"Downloading":"Updating",status.detail.empty()?"Update files":status.detail);
         w.progress(pct,true);

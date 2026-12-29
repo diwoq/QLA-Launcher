@@ -53,7 +53,7 @@ inline const string arch="x86_64";
 #ifndef _WIN32
 inline const string suffix="."+arch;
 #endif
-inline constexpr const char launcherVersion[]="1.0.5";
+inline constexpr const char launcherVersion[]="1.0.6";
 string sha(const string&);
 string download(const string&, size_t, Progress);
 string quakeHubPage(long& retryAfter);

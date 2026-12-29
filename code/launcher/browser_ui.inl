@@ -1008,11 +1008,6 @@ Action browserHome(const std::function<Status()>& poll,bool preview,Options& opt
                 if(old!=input){if(edit==1) dirty=true;scroll=0;}
             }
         }
-        if(minimized && !updating && launching.empty()){
-            pollServers();
-            SDL_Delay(50);
-            continue;
-        }
         SDL_GetMouseState(&w.mx,&w.my);
         if(favoriteJob.valid() && favoriteJob.wait_for(0s)==std::future_status::ready) {
             try {
@@ -1031,6 +1026,40 @@ Action browserHome(const std::function<Status()>& poll,bool preview,Options& opt
                 launching.clear();
                 pendingArgs.clear();
             }
+        }
+        auto launchRequested=[&]()->std::optional<Action>{
+            if(args.empty() && launching!="play") return {};
+            save();
+            bool connected=!args.empty();
+            try {
+                w.playSplash(W,H,onStart);
+                if(opts.launchMode==LaunchMode::Close){
+                    restore.show=false;
+                    return Action::Play;
+                }
+                running=true;
+                nextProbe=SDL_GetTicks()+500;
+                if(connected){
+                    history=launchHistory(opts.root);
+                    if(!history.empty()) p.lastServer=history.front();
+                }
+                restorePending=opts.launchMode==LaunchMode::Minimize && SDL_MinimizeWindow(w.window);
+                if(restorePending) trackClientFocus(true);
+                if(!restorePending && connected) refresh();
+            } catch(const std::exception& e){note=e.what();}
+            args.clear();
+            pendingArgs.clear();
+            launching.clear();
+            opts.launchServer.reset();
+            focus(0);
+            return {};
+        };
+        // Keep processing IPC, alerts and asynchronous jobs, but submit no GPU work.
+        if(w.minimized()){
+            if(auto action=launchRequested()) return *action;
+            pollServers();
+            SDL_WaitEventTimeout(nullptr,restorePending?50:150);
+            continue;
         }
         bool menuClick=!context.empty() && w.click;
         bool dropClick=drop && w.click;
@@ -2089,32 +2118,7 @@ Action browserHome(const std::function<Status()>& poll,bool preview,Options& opt
                 if(!copyPopup.empty() && copyClick) copyPopup.clear();
             }
         }
-        if(!args.empty() || launching=="play"){
-            save();
-            bool connected=!args.empty();
-            try {
-                w.playSplash(W,H,onStart);
-                if(opts.launchMode==LaunchMode::Close){
-                    restore.show=false;
-                    return Action::Play;
-                }
-                running=true;
-                nextProbe=SDL_GetTicks()+500;
-                if(connected){
-                    history=launchHistory(opts.root);
-                    if(!history.empty()) p.lastServer=history.front();
-                }
-                restorePending=opts.launchMode==LaunchMode::Minimize && SDL_MinimizeWindow(w.window);
-                if(restorePending) trackClientFocus(true);
-                if(!restorePending && connected) refresh();
-            } catch(const std::exception& e){note=e.what();}
-            args.clear();
-            pendingArgs.clear();
-            launching.clear();
-            opts.launchServer.reset();
-            focus(0);
-            continue;
-        }
+        if(auto action=launchRequested()) return *action;
         if(!launching.empty()) w.shade(W,H);
         if(w.click) focus(0);
         if(!(SDL_GetMouseState(nullptr,nullptr)&SDL_BUTTON_LMASK)){drag.clear();barDrag.clear();}
