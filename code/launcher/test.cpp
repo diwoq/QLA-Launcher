@@ -54,6 +54,30 @@ int main(int argc,char** argv) {
             releaseLauncher();
             return 0;
         }
+        if(argc==3 && string(argv[1])=="--update-test"){
+            Options opts;
+            opts.root=fs::absolute(fs::u8path(argv[2]));
+            opts.automatic=true;
+            vector<string> args;
+            std::atomic<int> installs{0};
+            int checks=0;
+            auto deadline=SDL_GetTicks()+8000;
+            browserHome([&]{
+                require(SDL_GetTicks()<deadline,"Update timed out");
+                if(!checks) return Status{"Update available","Test",false,true,"1","2",100};
+                SDL_Event quit{};
+                quit.type=SDL_EVENT_QUIT;
+                SDL_PushEvent(&quit);
+                return Status{"Up to date","Test"};
+            },false,opts,args,{},[&](Progress report){
+                ++installs;
+                report(100);
+                report(0);
+                return false;
+            },[&]{++checks;});
+            require(installs==1 && checks==1,"Repeated automatic update");
+            return 0;
+        }
         if(argc==3 && string(argv[1])=="--gpu-test"){
             // Exercise the real browser update loop without network or installation.
             Options opts;
@@ -504,7 +528,7 @@ int main(int argc,char** argv) {
                 return Status{"Up to date","Ready"};
             },true,opts,{},[&]{retried=true;});
             require(retried && retry==Action::Quit,"Inline error retry");
-            int installTries=0;
+            int installTries=0,extraChecks=0;
             std::thread retryInstall([&]{
                 SDL_Delay(400);
                 press(530,324);
@@ -513,11 +537,12 @@ int main(int argc,char** argv) {
             });
             auto installed=home([]{
                 return Status{"Update available","Engine",false,true,"0.0.1-alpha-5","0.0.1-alpha-6",100};
-            },true,opts,{},{},[&](Progress){
+            },true,opts,{},[&]{++extraChecks;},[&](Progress){
                 if(++installTries==1) throw std::runtime_error("Download failed. Check your connection and try again.");
                 return false;
             });
             retryInstall.join();
+            require(!extraChecks,"Wizard started a duplicate update check");
             require(installTries==2 && installed==Action::Update && windowID()==initial,"Install retry stays in window");
             auto result=home([]{
                 SDL_Event enter{};
@@ -728,6 +753,12 @@ int main(int argc,char** argv) {
         require(argc==3,"Expected test feed and temporary installation");
         fs::path feed=argv[1],root=argv[2];
         auto m=verified(readFile(feed/"manifest.json"),readFile(feed/"manifest.json.sig"),readFile(feed/"public.hex"));
+        if(!m.at("platforms").at(target).contains("launcher")) {
+            Json standalone;
+            if(fs::exists(feed/"standalone.json"))
+                standalone=verified(readFile(feed/"standalone.json"),readFile(feed/"standalone.sig"),readFile(feed/"public.hex"));
+            selectLauncher(m,readFile(fs::canonical(fs::u8path(argv[0]))),standalone);
+        }
         auto index=root/configName;
         auto local=fs::exists(index)?Json::parse(readFile(index)):Json::object();
         auto plan=selectFiles(m,root,local);

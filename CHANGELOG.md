@@ -1,5 +1,11 @@
 # QLA Launcher changelog
 
+## 1.0.8 (2026-12-30)
+
+- Fixed a second automatic update that could show "Update failed" after a successful installation.
+- Removed a duplicate update check after setup.
+- Fixed a race that could overwrite settings or the installed version in launcher.json during an update.
+
 ## 1.0.7 (2026-12-29)
 
 - Added Quake Zero folder detection and support for QLA packages in baseqz/qla. Updates keep Quake Zero renderers and game packages intact.

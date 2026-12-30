@@ -2,6 +2,7 @@
 #include "servers.h"
 #include <filesystem>
 #include <memory>
+#include <mutex>
 #include <functional>
 #include <string>
 #include <vector>
@@ -18,6 +19,8 @@ using namespace std::string_literals;
 using std::string;
 using std::vector;
 using Progress = std::function<void(size_t)>;
+// Serialize read-modify-write operations on launcher.json with install and rollback.
+inline std::mutex launcherConfigMutex;
 inline void require(bool condition, const string& error) {
     if (!condition) throw std::runtime_error(error);
 }
@@ -53,7 +56,7 @@ inline const string arch="x86_64";
 #ifndef _WIN32
 inline const string suffix="."+arch;
 #endif
-inline constexpr const char launcherVersion[]="1.0.7";
+inline constexpr const char launcherVersion[]="1.0.8";
 string sha(const string&);
 string download(const string&, size_t, Progress);
 string quakeHubPage(long& retryAfter);

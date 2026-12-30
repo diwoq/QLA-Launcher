@@ -192,6 +192,18 @@ with tempfile.TemporaryDirectory() as tmp:
     update = base/"next"
     update.write_bytes(exe.read_bytes()+b"version 2")
     release(4, update)
+    # Production publishes the game and launcher in separate signed manifests.
+    game = json.loads(manifest.read_bytes())
+    image = game["platforms"][target].pop("launcher")
+    raw = json.dumps(game).encode()
+    manifest.write_bytes(raw)
+    (feed/"manifest.json.sig").write_bytes(key.sign(raw))
+    run([], installed)
+    standalone = dict(schema=2, product="QLA-Launcher", serial=1000000,
+                      version="2.0.0", platforms={target: {"launcher": image}})
+    raw = json.dumps(standalone).encode()
+    (feed/"standalone.json").write_bytes(raw)
+    (feed/"standalone.sig").write_bytes(key.sign(raw))
     run(["launcher"], installed, mode="update")
     for _ in range(250):
         if (root/"resumed.json").exists() and not list(root.glob(".qla-stage-*")):
@@ -201,6 +213,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert not list(root.glob(".qla-stage-*"))
     assert installed.read_bytes()==update.read_bytes()
     run([], installed)
+    assert json.loads(prefs.read_text())["version"] == game["version"]
     before=(root/"launcher.json").read_bytes()
     files[pak]=pack({"qla_default.cfg": b"must roll back"})
     previous=(root/pak).read_bytes()

@@ -716,7 +716,7 @@ Action home(const std::function<Status()>& poll,bool playable,Options& opts,
             }
             installFailed=false;
             if(restarted) {SDL_HideWindow(w.window); return Action::Quit;}
-            if(recheck) recheck();
+            // The outer loop reloads the installed version and starts the next check.
             return Action::Update;
         } catch(const CloseLauncher&) {
             SDL_HideWindow(w.window);

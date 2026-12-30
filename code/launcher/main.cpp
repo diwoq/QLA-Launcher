@@ -249,6 +249,7 @@ bool install(const Json& manifest,const Plan& plan,const fs::path& root,
         restart=fs::equivalent(self,root/launcher,ec) && !ec;
     }
     fs::create_directories(backup/packages);
+    std::unique_lock<std::mutex> configLock(launcherConfigMutex,std::defer_lock);
     try {
         for(auto& [id,item]:plan.items.items()) {
             string data;
@@ -290,6 +291,7 @@ bool install(const Json& manifest,const Plan& plan,const fs::path& root,
         // Auto can change while the download is running.
         require(safePackageDirs(root),"Unexpected package directory link");
         if(legacy) require(!linked(root/packages) && !fs::exists(root/"baseqz"),"Game layout changed");
+        configLock.lock();
         auto config=readConfig(root);
         if(!presentFile(root/configName)) config["seenFeatures"]=features::current();
         config.update(record);
@@ -363,6 +365,7 @@ void loadSettings(Options& opts) {
 }
 
 void saveSettings(const Options& opts) {
+    std::lock_guard lock(launcherConfigMutex);
     auto saved=readConfig(opts.root);
     if(!presentFile(opts.root/configName)) saved["seenFeatures"]=features::current();
     else if(!opts.seenFeatures.empty()) saved["seenFeatures"]=opts.seenFeatures;
@@ -376,6 +379,7 @@ void saveSettings(const Options& opts) {
 
 // Keep launches distinct from confirmed joins. The client does not acknowledge joins yet.
 void recordServerLaunch(const fs::path& root,const servers::Snapshot& server) {
+    std::lock_guard lock(launcherConfigMutex);
     auto data=readConfig(root);
     auto& history=data["serverLaunches"];
     if(!history.is_array()) history=Json::array();
@@ -405,6 +409,7 @@ bool q3aSkipped(const fs::path& root) {
 }
 
 void markQ3aSkipped(const fs::path& root) {
+    std::lock_guard lock(launcherConfigMutex);
     auto saved=readConfig(root);
     saved["q3aSkip"]=true;
     writeConfig(root,saved);
@@ -451,7 +456,7 @@ string launcherBuild(const string& image) {
 }
 
 const string launcherBase="/diwoq/QLA-Launcher/releases/";
-constexpr unsigned launcherSerial=8;
+constexpr unsigned launcherSerial=9;
 
 // A game release can still carry the bridge for legacy clients. It must
 // never replace a newer standalone installation.

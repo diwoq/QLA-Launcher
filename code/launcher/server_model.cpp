@@ -176,12 +176,14 @@ static void removeLegacyServers(const fs::path& root) {
     fs::remove(file);
 }
 void Preferences::save(const fs::path& root) const {
+    lock_guard lock(launcherConfigMutex);
     auto data=readLauncher(root);
     data["servers"]=Json::parse(encode());
     writeLauncher(root,data);
     removeLegacyServers(root);
 }
 Preferences Preferences::load(const fs::path& root) {
+    lock_guard lock(launcherConfigMutex);
     auto data=readLauncher(root);
     if(data.contains("servers")) {
         auto prefs=decode(data.at("servers").dump());

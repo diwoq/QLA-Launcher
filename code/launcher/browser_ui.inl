@@ -857,6 +857,8 @@ Action browserHome(const std::function<Status()>& poll,bool preview,Options& opt
                     return Action::Quit;
                 }
                 if(recheck) recheck();
+                // Poll again before either update button or Auto can reuse the old plan.
+                continue;
             } catch(const CloseLauncher&) {
                 restore.show=false;
                 SDL_HideWindow(w.window);

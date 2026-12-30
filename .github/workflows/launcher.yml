@@ -79,6 +79,7 @@ jobs:
           python -B code/launcher/test_release.py
           python -B code/launcher/test_updates.py "$tests"
           SDL_VIDEO_DRIVER=dummy SDL_RENDER_DRIVER=software "$tests" --ui-test
+          SDL_VIDEO_DRIVER=dummy SDL_RENDER_DRIVER=software "$tests" --update-test "$(mktemp -d)"
 
       - name: Package Linux launcher
         if: runner.os == 'Linux'
