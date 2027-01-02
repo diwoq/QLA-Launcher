@@ -1,4 +1,5 @@
 #include "launcher.h"
+#include "config_center.h"
 #include "feature_hints.h"
 #include "servers.h"
 #include <SDL3/SDL.h>
@@ -353,6 +354,10 @@ fs::path preferredRoot(const fs::path& dir,const vector<fs::path>& candidates) {
 
 void loadSettings(Options& opts) {
     auto saved=readConfig(opts.root);
+    opts.profile=saved["configProfile"].is_string()?saved["configProfile"].get<string>():"";
+    opts.profileGroups.clear();
+    if(saved["configGroups"].is_object()) for(auto& item:saved["configGroups"].items())
+        if(item.value().is_number_integer()) opts.profileGroups[item.key()]=item.value().get<int>()&127;
     opts.seenFeatures.clear();
     if(saved["seenFeatures"].is_array())
         for(auto& id:saved["seenFeatures"]) if(id.is_string()) opts.seenFeatures.insert(id.get<string>());
@@ -374,6 +379,8 @@ void saveSettings(const Options& opts) {
     saved["vulkan"]=opts.vulkan;
     saved["auto"]=opts.automatic;
     saved["viaLauncher"]=opts.viaLauncher;
+    saved["configProfile"]=opts.profile;
+    saved["configGroups"]=opts.profileGroups;
     writeConfig(opts.root,saved);
 }
 
@@ -623,12 +630,12 @@ int main(int argc,char** argv) {
                         require(gameAlive(),"Close QLA or update the client to switch servers");
                         throw;
                     }
-                } else launchClient(client,servers::connectArguments(server));
+                } else launchClient(client,configs::arguments(opts,servers::connectArguments(server)));
                 try { recordServerLaunch(opts.root,server); }
                 catch(const std::exception& e){ SDL_Log("Could not save server history: %s",e.what()); }
             } else if(clientRunning()) {
                 // Keep the current client and only bring its window forward.
-            } else launchClient(client,args);
+            } else launchClient(client,configs::arguments(opts,args));
             focusClient(client);
             renderer.clear();
             original.clear();

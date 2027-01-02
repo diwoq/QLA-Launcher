@@ -162,6 +162,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert set(legacy.pop("seenFeatures")) >= {"launchMode", "restoreOnExit"}
     prefs.write_text(json.dumps(dict(legacy, auto=True, vulkan=True)))
     subprocess.run([exe, "--server-history", root], check=True)
+    subprocess.run([exe, "--config-center", base/"config-center-test"], check=True)
     release(2)
     run(["assets"])
     updated = json.loads(prefs.read_text())

@@ -1,4 +1,5 @@
 #include "launcher.h"
+#include "config_center.h"
 #include "feature_hints.h"
 #include "server_model.h"
 #include <json.hpp>
@@ -40,7 +41,16 @@ float rounded(float x,float y,int w,int h,int radius) {
     float dy=std::max(0.f,radius-std::min(y,h-y));
     return std::clamp(radius+.5f-std::sqrt(dx*dx+dy*dy),0.f,1.f);
 }
-enum class Icon { Close, Minimize, Maximize, Restore, Download, Disk, Clock, Play, Arrow, Folder, Chevron };
+enum class Icon { Close, Minimize, Maximize, Restore, Download, Disk, Clock, Play, Arrow, Folder, Chevron,
+                  Monitor, Layout, Target, Cube, Speaker, Mouse, Keyboard, Check };
+// Give the buttons priority over the resize border, including the top-right pixel.
+enum class WindowButton { None, Minimize, Maximize, Close };
+constexpr WindowButton windowButtonAt(int width,float x,float y) {
+    if(y<0 || y>=42 || x<width-118 || x>=width) return WindowButton::None;
+    if(x<width-81) return WindowButton::Minimize;
+    if(x<width-43) return WindowButton::Maximize;
+    return WindowButton::Close;
+}
 struct Glyph {SDL_Texture* texture; int x,y,w,h;};
 struct Window {
     SDL_Window* window=nullptr;
@@ -76,12 +86,12 @@ struct Window {
             SDL_SetWindowHitTest(window,[](SDL_Window* win,const SDL_Point* p,void*){
                 int W=0,H=0;
                 SDL_GetWindowSize(win,&W,&H);
+                if(windowButtonAt(W,p->x,p->y)!=WindowButton::None) return SDL_HITTEST_NORMAL;
                 bool maximized=SDL_GetWindowFlags(win)&SDL_WINDOW_MAXIMIZED;
-                constexpr int edge=6, bar=47, tabs=172, tabsEnd=587, chrome=122, actions=419;
+                constexpr int edge=6, bar=47, tabs=155, tabsEnd=620, chrome=122, actions=419;
                 if(!maximized) {
                     bool left=p->x<edge, right=p->x>=W-edge, top=p->y<edge, bottom=p->y>=H-edge;
                     if(top && left) return SDL_HITTEST_RESIZE_TOPLEFT;
-                    if(top && right) return SDL_HITTEST_RESIZE_TOPRIGHT;
                     if(bottom && left) return SDL_HITTEST_RESIZE_BOTTOMLEFT;
                     if(bottom && right) return SDL_HITTEST_RESIZE_BOTTOMRIGHT;
                     if(top) return SDL_HITTEST_RESIZE_TOP;
@@ -273,6 +283,28 @@ struct Window {
             };
             float d=0;
             switch(id) {
+            case Icon::Check: d=std::min(stroke(5,10,9,14),stroke(9,14,15,6)); break;
+            case Icon::Monitor:
+                d=std::min({stroke(2,3,18,3),stroke(18,3,18,14),stroke(18,14,2,14),
+                    stroke(2,14,2,3),stroke(10,14,10,17),stroke(6,17,14,17)}); break;
+            case Icon::Layout:
+                d=std::min({stroke(2,3,18,3),stroke(18,3,18,17),stroke(18,17,2,17),
+                    stroke(2,17,2,3),stroke(2,8,18,8),stroke(8,8,8,17)}); break;
+            case Icon::Target:
+                d=std::min({std::abs(std::hypot(u-10,v-10)-6.5f),stroke(1,10,6,10),stroke(14,10,19,10),
+                    stroke(10,1,10,6),stroke(10,14,10,19)}); break;
+            case Icon::Cube:
+                d=std::min({stroke(10,2,17,6),stroke(17,6,17,14),stroke(17,14,10,18),stroke(10,18,3,14),
+                    stroke(3,14,3,6),stroke(3,6,10,2),stroke(3,6,10,10),stroke(10,10,17,6),stroke(10,10,10,18)}); break;
+            case Icon::Speaker:
+                d=std::min({stroke(2,7,5,7),stroke(2,7,2,13),stroke(2,13,5,13),stroke(5,13,10,17),
+                    stroke(10,17,10,3),stroke(10,3,5,7),stroke(14,7,15,10),stroke(15,10,14,13),
+                    stroke(17,5,19,10),stroke(19,10,17,15)}); break;
+            case Icon::Mouse:
+                d=std::min(std::abs(std::hypot(u-10,std::max(0.f,std::abs(v-10)-2.5f))-6),stroke(10,5,10,8)); break;
+            case Icon::Keyboard:
+                d=std::min({stroke(1,4,19,4),stroke(19,4,19,16),stroke(19,16,1,16),stroke(1,16,1,4),
+                    stroke(6,12,14,12),stroke(5,8,6,8),stroke(9,8,10,8),stroke(13,8,14,8)}); break;
             case Icon::Minimize: d=stroke(4,10,16,10); break;
             case Icon::Maximize:
                 d=std::min({stroke(5,5,15,5),stroke(15,5,15,15),stroke(15,15,5,15),stroke(5,15,5,5)}); break;

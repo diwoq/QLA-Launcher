@@ -77,6 +77,7 @@ ShotPixels decodeShot(const fs::path& path,unsigned file) {
     mz_zip_reader_end(&zip);
     return shot;
 }
+#include "config_view.inl"
 struct Shots {
     using Index=std::map<string,std::pair<fs::path,unsigned>>;
     std::future<Index> job;
@@ -183,6 +184,8 @@ Action browserHome(const std::function<Status()>& poll,bool preview,Options& opt
     Window w(true,restorePending);
     if(restorePending) trackClientFocus(true);
     Shots shots(opts.root);
+    ConfigView configsView(opts);
+    if(preview && SDL_getenv("QLA_PREVIEW_MINIMUM")) SDL_SetWindowSize(w.window,1040,560);
     ServerModel model;
     auto& p=model.prefs;
     auto history=preview?History{}:launchHistory(opts.root);
@@ -893,6 +896,15 @@ Action browserHome(const std::function<Status()>& poll,bool preview,Options& opt
         SDL_Event e;
         while(SDL_PollEvent(&e)){
             if(preview) continue;
+            if(e.type==SDL_EVENT_KEY_DOWN && e.key.key==SDLK_ESCAPE && configsView.dismiss()) continue;
+            if(configsView.selection && e.type!=SDL_EVENT_QUIT && e.type!=SDL_EVENT_WINDOW_CLOSE_REQUESTED){
+                if(e.type==SDL_EVENT_MOUSE_BUTTON_UP && e.button.button==1) w.click=true;
+                continue;
+            }
+            if(page==7 && !edit && !configsView.backupPage && e.type==SDL_EVENT_KEY_DOWN && (e.key.key==SDLK_LEFT || e.key.key==SDLK_RIGHT)){
+                configsView.step(e.key.key==SDLK_LEFT?-1:1);
+                continue;
+            }
             if(e.type==SDL_EVENT_MOUSE_BUTTON_UP && e.button.button==SDL_BUTTON_RIGHT){
                 context.clear();rightClick=true;
             }
@@ -929,7 +941,7 @@ Action browserHome(const std::function<Status()>& poll,bool preview,Options& opt
                 w.enter=true;mouseClicks=e.button.clicks;
                 if(e.button.clicks==2 && e.button.y<47) {
                     int x=int(e.button.x);
-                    if((x<172 || (x>=587 && x<W-419)) && x<W-122) {
+                    if((x<155 || (x>=620 && x<W-419)) && x<W-122) {
                         if(SDL_GetWindowFlags(w.window)&SDL_WINDOW_MAXIMIZED) SDL_RestoreWindow(w.window);
                         else SDL_MaximizeWindow(w.window);
                         w.enter=false;
@@ -1066,6 +1078,12 @@ Action browserHome(const std::function<Status()>& poll,bool preview,Options& opt
             SDL_WaitEventTimeout(nullptr,restorePending?50:150);
             continue;
         }
+        if(updating || running) configsView.selection.reset();
+        bool selectionClick=configsView.selection && w.click;
+        if(configsView.selection) w.click=w.enter=false;
+        if(updating || !updateError.empty() || running) configsView.picker=false;
+        bool profileClick=configsView.picker && w.click;
+        if(configsView.picker){w.click=w.enter=false;}
         bool menuClick=!context.empty() && w.click;
         bool dropClick=drop && w.click;
         bool dropEnter=drop && w.enter;
@@ -1124,13 +1142,13 @@ Action browserHome(const std::function<Status()>& poll,bool preview,Options& opt
         SDL_RenderClear(w.r);
         box(0,0,W,H,bg);
         box(0,0,W,47,panel);
-        const char* tabs[]={"Home","Servers","Favorites","History","Settings","Changelog","About"};
+        const char* tabs[]={"Home","Servers","Favorites","History","Settings","Changelog","About","Configs"};
         w.drawMark(10,8,white);
-        w.text(48,31,tabs[page],white,22);
-        int pos=172;
-        for(int n=0;n<6;n++){
-            int i=n<5?n:6;
-            int len=std::array<int,6>{59,70,80,68,76,62}[n];
+        w.text(48,31,page==7?"Config Center":tabs[page],white,page==7?16:22);
+        int pos=155;
+        for(int n=0;n<7;n++){
+            int i=std::array<int,7>{0,1,2,3,7,4,6}[n];
+            int len=std::array<int,7>{57,67,77,65,68,71,60}[n];
             bool hover=w.hit(pos,0,len,46);
             if(page==i || hover){
                 int fill=page==i?selectedFill:tabHover;
@@ -1150,6 +1168,9 @@ Action browserHome(const std::function<Status()>& poll,bool preview,Options& opt
             if(!preview && shownPage==1) model.stopPublic();
             hints.leavePage();
             shownPage=page;
+            configsView.zoom=configsView.backupPage=false;
+            configsView.confirm.clear();
+            if(page==7 && !preview && !configsView.checked) configsView.refresh();
             if(page==5) engineLogTried=false;
             if(!preview){
                 if(page==1) model.discoverPublic();
@@ -1158,39 +1179,34 @@ Action browserHome(const std::function<Status()>& poll,bool preview,Options& opt
         }
         int refreshX=W-353;
         bool hovering=w.hit(refreshX,8,78,30);
-        if(button(refreshX,8,78,"Refresh")){
-            if(!preview){
+        if(button(refreshX,8,78,page==7 && configsView.job.valid()?"Checking":"Refresh") || f5){
+            if(!preview && page==7) configsView.refresh();
+            else if(!preview){
                 if(page==1) model.discoverPublic();
                 refresh();
             }
             note.clear();
         }
-        if(f5){
-            if(!preview){
-                if(page==1) model.discoverPublic();
-                refresh();
-            }
-            note.clear();
-        }
-        if(model.scanning() && button(refreshX-66,8,58,"Stop")){
+        if(page==1 && model.scanning() && button(refreshX-66,8,58,"Stop")){
             model.stopPublic();
             note="Server scan stopped";
         }
         if(button(W-267,8,129,"Direct Connect",direct)){direct=!direct;focus(direct?2:0);cursor=sel=typed.size();start=0;selectAll=false;}
         bool maximized=SDL_GetWindowFlags(w.window)&SDL_WINDOW_MAXIMIZED;
-        auto chrome=[&](int x,Icon icon){
-            bool over=w.hit(x,6,36,36);
+        auto hoveredButton=windowButtonAt(W,w.mx,w.my);
+        auto chrome=[&](WindowButton id,int x,Icon icon){
+            bool over=hoveredButton==id;
             if(over) w.rect(x+3,9,30,30,8,hoverFill);
             w.icon(icon,x+18,24,white);
             if(over && w.click){w.click=false;return true;}
             return false;
         };
-        if(chrome(W-118,Icon::Minimize)) SDL_MinimizeWindow(w.window);
-        if(chrome(W-80,maximized?Icon::Restore:Icon::Maximize)) {
+        if(chrome(WindowButton::Minimize,W-118,Icon::Minimize)) SDL_MinimizeWindow(w.window);
+        if(chrome(WindowButton::Maximize,W-80,maximized?Icon::Restore:Icon::Maximize)) {
             if(maximized) SDL_RestoreWindow(w.window);
             else SDL_MaximizeWindow(w.window);
         }
-        if(chrome(W-42,Icon::Close)) {
+        if(chrome(WindowButton::Close,W-42,Icon::Close)) {
             SDL_Event close{};
             close.type=SDL_EVENT_WINDOW_CLOSE_REQUESTED;
             close.window.windowID=SDL_GetWindowID(w.window);
@@ -1524,6 +1540,9 @@ Action browserHome(const std::function<Status()>& poll,bool preview,Options& opt
             }
             if(!selected.empty()) details(rightX,cardTop,294,H-cardTop,selected,false);
             else w.text(rightX+20,cardTop+25,"Select a server",muted);
+        }
+        else if(page==7){
+#include "config_ui.inl"
         }
         else if(page==4){
             int left=24, leftW=std::min(430,std::max(360,W/2-28));
@@ -1873,10 +1892,11 @@ Action browserHome(const std::function<Status()>& poll,bool preview,Options& opt
         box(0,H-48,W,48,panel);
         if(button(16,H-39,117,status.update?"What's new":"Changelog")) {page=5;logTab=0;focus(0);}
         int actionLeft=(status.update || status.error)?W-230:W-110;
-        int serversX=actionLeft-128;
+        int profileX=actionLeft-162;
+        int serversX=profileX-116;
         if(status.update && !status.available.empty() && status.available!="-"){
             int verW=std::min(220,std::max(72,w.measure(status.available,13)+4));
-            int verX=actionLeft-12-verW;
+            int verX=profileX-12-verW;
             serversX=verX-128;
             label(verX,H-19,status.available,verW,white,13);
         }
@@ -1891,8 +1911,17 @@ Action browserHome(const std::function<Status()>& poll,bool preview,Options& opt
             box(statusEnd,H-16,width,1,over?white:muted);
             if(over && w.click){SDL_OpenURL("https://quakehub.net");w.click=false;}
         }
-        label(148,H-19,hovering?"Refresh servers (F5)":note.empty()?status.title:note,std::max(0,statusEnd-156),muted,13);
-        label(serversX,H-19,std::to_string(model.entries.size())+" servers",120,muted,13);
+        label(148,H-19,hovering?(page==7?"Refresh catalog (F5)":"Refresh servers (F5)"):note.empty()?status.title:note,std::max(0,statusEnd-156),muted,13);
+        label(serversX,H-19,std::to_string(model.entries.size())+" servers",112,muted,13);
+        if(button(profileX,H-39,152,configsView.activeName(opts),configsView.picker,!running && launching.empty())){
+            configsView.picker=true;
+        }
+        w.icon(Icon::Chevron,profileX+137,H-24,muted);
+        if(configsView.picker){
+            if(profileClick) w.click=true;
+            configsView.dropdown(w,opts,profileX,H-45,popup,popupBorder,button,note);
+            if(profileClick || running) configsView.picker=w.click=false;
+        }
         if(button(W-110,H-39,94,gameExiting?"Exiting":"Play",false,!gameExiting,true) && launching.empty() && !gameExiting && !updating && !closing){save();launching="play";}
         if(status.update && button(W-230,H-39,110,"Update",false,!running,true)){
             save();
@@ -2123,6 +2152,12 @@ Action browserHome(const std::function<Status()>& poll,bool preview,Options& opt
                 if(!copyPopup.empty() && copyClick) copyPopup.clear();
             }
         }
+        if(preview && page==7 && SDL_getenv("QLA_PREVIEW_SELECTION")){
+            configsView.beginSelection(opts);
+        }
+        if(configsView.selection){
+#include "config_selection.inl"
+        }
         if(auto action=launchRequested()) return *action;
         if(!launching.empty()) w.shade(W,H);
         if(w.click) focus(0);
@@ -2146,11 +2181,11 @@ Action browserHome(const std::function<Status()>& poll,bool preview,Options& opt
             if(shots.job.valid()) shots.job.wait();
             for(auto& item:shots.loading) if(item.second.valid()) item.second.wait();
             static int frames=0;
-            if(++frames>1){
+            if(++frames>1 && (page!=7 || configsView.pending.empty())){
                 auto frame=SDL_RenderReadPixels(w.r,nullptr);
                 require(frame && SDL_SavePNG(frame,("browser-"+std::to_string(page)+".png").c_str()),"Preview failed");
                 SDL_DestroySurface(frame);
-                if(++page>6) return Action::Quit;
+                if(++page>7) return Action::Quit;
             }
         }
         w.punchCorners(W,H,(SDL_GetWindowFlags(w.window)&SDL_WINDOW_MAXIMIZED)?0:12);

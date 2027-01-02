@@ -1,5 +1,7 @@
 """Verify dependencies before extracting miniz and embedding launcher fonts."""
 import hashlib
+import json
+import io
 from pathlib import Path
 import sys
 import urllib.request
@@ -58,3 +60,26 @@ with (out / "font.h").open("w") as header:
         for i in range(0, len(data), 32):
             print(",".join(map(str, data[i:i+32])) + ",", file=header)
         print("};", file=header)
+
+# Bundle starter settings and image digests only. JPEGs live in the disk cache.
+catalog = Path(__file__).resolve().parents[2] / "config-center"
+index = json.loads((catalog / "index.json").read_text(encoding="utf-8"))
+profiles = {p["id"]: p for p in index["profiles"]}
+index["profiles"] = [profiles[key] for key in ("classic", "diwoc", "mirage")]
+with io.StringIO() as header:
+    assets = ["index.json", "diwoc/brightitems.cfg"]
+    for profile in index["profiles"]:
+        assets.append(profile["id"] + "/player.cfg")
+    for i, path in enumerate(assets):
+        data = (json.dumps(index).encode() if path == "index.json" else (catalog / path).read_bytes())
+        print(f"static const unsigned char asset{i}[] = {{", file=header)
+        for start in range(0, len(data), 64):
+            print(",".join(map(str, data[start:start+64])) + ",", file=header)
+        print("};", file=header)
+    print("static const std::map<string,std::string_view> bundled = {", file=header)
+    for i, path in enumerate(assets):
+        print(f'{{"{path}",{{(const char*)asset{i},sizeof(asset{i})}}}},', file=header)
+    print("};", file=header)
+    target = out / "config_assets.h"
+    if not target.exists() or target.read_text() != header.getvalue():
+        target.write_text(header.getvalue())

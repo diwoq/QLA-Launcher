@@ -361,6 +361,10 @@ string download(const string& path,size_t limit,Progress progress) {
     return httpsGet("github.com",path,limit,progress);
 }
 
+string configAsset(const string& path,size_t limit) {
+    return httpsGet("raw.githubusercontent.com","/diwoq/QLA-Launcher/main/config-center/"+path,limit,{});
+}
+
 string quakeHubPage(long& retryAfter) {
     return httpsGet("quakehub.net","/api/v1/servers/ql",8*1024*1024,{},&retryAfter);
 }

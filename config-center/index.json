@@ -1,0 +1,71 @@
+{
+  "scenes": [
+    [
+      "01_arena",
+      "Campgrounds",
+      "Arena"
+    ],
+    [
+      "02_crossfire",
+      "Campgrounds",
+      "Crossfire"
+    ],
+    [
+      "03_lightning",
+      "Campgrounds",
+      "Lightning Gun"
+    ],
+    [
+      "04_poi",
+      "Battleforged",
+      "Team markers"
+    ],
+    [
+      "05_frozen",
+      "Battleforged",
+      "Freeze Tag"
+    ]
+  ],
+  "cover": "03_lightning",
+  "profiles": [
+    {
+      "id": "classic",
+      "revision": 2,
+      "name": "Classic",
+      "description": "Detailed textures, visible weapon and a large crosshair.",
+      "images": {
+        "01_arena": "2cb34368d3c1567addbf3c99f01047a27ccb20d954f6907483959ff68da764cb",
+        "02_crossfire": "5d7cb482fb500f864dc66c9560aa738f97d097ffbfefd2172fc49c21bb86e368",
+        "03_lightning": "3bf160c2f50f7ce06aad0c472a5f42ab9fd0784e59870e6ad22a46d092b646ae",
+        "04_poi": "fa87d6b306daeedb65e11420c1b41d0df01225bc52c9eaf1179e255ffe1113e8",
+        "05_frozen": "be70ea81ae3288f8a79df0e14a47900c20654f2fedac1158fae7dd700c6bac24"
+      }
+    },
+    {
+      "id": "diwoc",
+      "revision": 1,
+      "name": "Diwoc's",
+      "description": "Grayscale maps with fullbright items, weapons and players. Red dot crosshair.",
+      "images": {
+        "01_arena": "ccdad5e59abd504c9f25c583fa1a588052ac4c884ca32ab8d5100a7aeb1e5605",
+        "02_crossfire": "e5addf81bb75feb421aec1a332bc8b9b4851c40230ae3e8fd69d39b1b29a8280",
+        "03_lightning": "cc5063c910c5037847cd6e8e37eaefe04acfd54b0a0e40eeac8119312b05e204",
+        "04_poi": "0a6a906f019e1d196b72bd25ffacb156a22ddde47dfacd0b3aa1bd0178830734",
+        "05_frozen": "44c95b01c5b8346a9c57fe59b86b4054cee764a59be2e4b9b4861571448c4347"
+      }
+    },
+    {
+      "id": "mirage",
+      "revision": 1,
+      "name": "Mirage's",
+      "description": "Muted maps, green Keel enemies and Trix 2 No Bars (Steam Workshop).",
+      "images": {
+        "01_arena": "aa2ce4116f69cd050ff47decb91eedd353d97b32fc5738e4d1eb4713e87a7f97",
+        "02_crossfire": "ed65e72fb228a5ac9d8fd3417b8625dddec03b46cfb079290a0967a09d3c7300",
+        "03_lightning": "40ef37c49b7d9b246119579d19af95598642327248a3f1affd68a999d446d6e4",
+        "04_poi": "deb25c578f7c0652fa36c3b1ff610a6374c493bb577417b375156235117de228",
+        "05_frozen": "274700a55dc96783cd64367c347393b8ab14da08e1fa40a2fa9ca166dfa3a239"
+      }
+    }
+  ]
+}

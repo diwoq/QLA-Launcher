@@ -40,6 +40,18 @@ Quake Live and Quake III Arena are required to play.
 
 Explore **Settings** to choose a theme or turn on automatic updates for the game and launcher.
 
+## Config Center
+
+Open **Configs** to compare Classic, Diwoc's and Mirage's across five scenes. Switching profiles keeps the current scene. Click the image to enlarge it and use the arrow keys to browse. Screenshots show the full preset.
+
+Previews load from GitHub on demand and stay in `config-center/cache` next to the launcher. Starter settings and previously loaded images work offline. Only a successful GitHub catalog refresh clears previews for removed profiles. Downloaded CFGs and backups are preserved.
+
+**Submit a config** by sending the maintainer a sanitized CFG, display name, short description and any Workshop HUD link. Specify whether to publish binds and sensitivity. Remove passwords, private messages and server details. You can also [prepare a pull request](tools/config-center/README.md) using the same scenes as the other profiles.
+
+**Download** saves a copy without switching. **Use profile** opens a category picker. Grey categories are unavailable. Confirm to use your selection for **Play** and server connections. **Edit selection** reopens the picker. Cancel or press Esc to discard changes. Close the game to switch profiles. Select **My config** next to **Play** to return to your own settings.
+
+The launcher rebuilds a separate profile directory on every preset launch. Changes made in the game stay separate from your personal settings. **My backups** offers manual backups and restore, and keeps the last ten automatic backups. Restoring first saves your current files.
+
 ---
 
 <p align="center">

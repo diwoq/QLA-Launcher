@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <optional>
 #include <set>
+#include <map>
 
 namespace fs = std::filesystem;
 using namespace std::string_literals;
@@ -90,6 +91,8 @@ bool gameLocked();
 bool gameConnect(const string& address);
 enum class LaunchMode { Minimize, KeepOpen, Close };
 struct Options {
+    string profile;
+    std::map<string,int> profileGroups;
     LaunchMode launchMode=LaunchMode::Minimize;
     bool restoreOnExit=true;
     std::set<string> seenFeatures;

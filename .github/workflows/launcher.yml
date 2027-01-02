@@ -6,6 +6,8 @@ on:
   pull_request:
     paths:
       - 'code/launcher/**'
+      - 'config-center/**'
+      - 'tools/config-center/**'
       - 'CHANGELOG.md'
       - 'game-public.hex'
       - '.github/workflows/launcher.yml'
@@ -64,7 +66,7 @@ jobs:
       - name: Configure launcher
         shell: bash
         run: |
-          python -m pip install 'cryptography>=44'
+          python -m pip install 'cryptography>=44' Pillow
           key=$(tr -d '[:space:]' < game-public.hex)
           args=()
           if [[ "$RUNNER_OS" == Windows && "$RUNNER_ARCH" == ARM64 ]]; then args=(-A ARM64); fi
@@ -76,6 +78,7 @@ jobs:
         run: |
           tests=build/launcher/launcher-tests
           if [[ "$RUNNER_OS" == Windows ]]; then tests=build/launcher/Release/launcher-tests.exe; fi
+          python tools/config-center/gallery.py --validator "$tests" check
           python -B code/launcher/test_release.py
           python -B code/launcher/test_updates.py "$tests"
           SDL_VIDEO_DRIVER=dummy SDL_RENDER_DRIVER=software "$tests" --ui-test

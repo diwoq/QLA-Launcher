@@ -3,12 +3,45 @@
 #include "main.cpp"
 #include "server_model.h"
 #include <iostream>
+#include <sstream>
 #include <future>
 #include <atomic>
 #include <mutex>
 #ifdef _WIN32
 #include <windows.h>
 #endif
+
+string configAsset(const string&,size_t);
+
+// Explicit live smoke test, separate from the offline CI suite.
+static void checkGalleryDownloads(const fs::path& root){
+    require(!fs::exists(root),"Use a fresh test directory");
+    fs::create_directories(root);
+    auto visit=[&](const char* phase,bool online,bool cold){
+        size_t requests=0,images=0,bytes=0;
+        auto catalog=configs::catalog(root,online);
+        for(auto& profile:catalog.profiles){
+            for(size_t i=0;i<catalog.scenes.size();++i){
+                auto& digest=profile.imageHashes.at(i);
+                auto data=configs::preview(root,profile.id,catalog.scenes[i].id,digest,
+                    [&](const string& path,size_t limit){
+                        require(online,"Offline cache miss: "+path);
+                        std::cout<<"GET "<<path<<std::endl;
+                        ++requests;
+                        return configAsset(path,limit);
+                    });
+                require(sha(data)==digest,"Invalid cached image");
+                ++images;
+                bytes+=data.size();
+            }
+        }
+        std::cout<<phase<<": "<<images<<" images, "<<bytes<<" bytes, "<<requests<<" JPEG requests"<<std::endl;
+        require(images>0 && requests==(cold?images:0),"Unexpected JPEG request count");
+    };
+    visit("Cold",true,true);
+    visit("Warm",true,false);
+    visit("Offline",false,false);
+}
 
 static void snapshot(const char* name) {
     auto output=std::getenv("QLA_TEST_SCREENSHOTS");
@@ -27,6 +60,170 @@ static void snapshot(const char* name) {
 
 int main(int argc,char** argv) {
     try {
+        if(argc==3 && string(argv[1])=="--config-downloads"){
+            checkGalleryDownloads(fs::absolute(fs::u8path(argv[2])));
+            return 0;
+        }
+        // The maintainer tool uses the launcher's actual parser, never the source CFG.
+        if(argc==2 && string(argv[1])=="--filter-profile"){
+            string line;
+            size_t skipped=0;
+            while(std::getline(std::cin,line)){
+                if(line.empty() || line.rfind("//",0)==0) continue;
+                try {std::cout<<configs::filter(line,127);}
+                catch(const std::runtime_error&){++skipped;}
+            }
+            if(skipped) std::cerr<<skipped<<" unsupported lines omitted\n";
+            return 0;
+        }
+        if(argc==2 && string(argv[1])=="--validate-profile"){
+            std::ostringstream input;
+            input<<std::cin.rdbuf();
+            configs::filter(input.str(),127);
+            return 0;
+        }
+        if(argc==3 && string(argv[1])=="--config-center"){
+            Options opts;
+            opts.root=fs::absolute(fs::u8path(argv[2]));
+            require(!fs::exists(opts.root),"Use a fresh test directory");
+            auto base=opts.root/"baseqz";
+            fs::create_directories(base);
+            auto gallery=configs::catalog();
+            require(gallery.profiles.size()==3 && gallery.scenes.at(gallery.cover).id=="03_lightning","Catalog cover");
+            auto& diwoc=gallery.profiles.at(1);
+            require(diwoc.id=="diwoc" && diwoc.imageHashes.size()==5 && diwoc.fov=="95" && diwoc.available==127,"Diwoc metadata");
+            auto cacheRoot=opts.root/"cache-test";
+            fs::create_directory(cacheRoot);
+            int requests=0;
+            auto fetch=[&](const string& path,size_t){
+                require(path=="diwoc/03_lightning.jpg","Unexpected preview URL");
+                ++requests;
+                return "frame"s;
+            };
+            auto image=[&](string hash){return configs::preview(cacheRoot,"diwoc","03_lightning",hash,fetch);};
+            require(image(sha("frame"))=="frame" && image(sha("frame"))=="frame" && requests==1,"Preview cache hit");
+            auto cached=cacheRoot/"config-center/cache/diwoc/03_lightning.jpg";
+            writeFile(cached,"broken");
+            require(image(sha("frame"))=="frame" && requests==2,"Repair corrupted preview");
+            bool mismatch=false;
+            try{image(sha("changed"));}catch(const std::exception&){mismatch=true;}
+            require(mismatch && requests==3 && readFile(cached)=="frame","Reject stale image");
+            auto source=[&](const string& path,size_t){
+                if(path=="extra/player.cfg") return "set cg_fov 105"s;
+                require(path=="index.json","Unexpected catalog request");
+                return R"({"scenes":[["shot","Map","Shot"]],"cover":"shot","profiles":[{"id":"extra","name":"Extra","description":"Test","revision":1,"images":{"shot":")"s+sha("frame")+R"("}}]})";
+            };
+            auto dir=cacheRoot/"config-center/cache";
+            fs::create_directory(dir/"extra");
+            writeFile(dir/"extra/shot.jpg","frame");
+            fs::create_directory(dir/"old");
+            writeFile(dir/"old/shot.jpg","old");
+            writeFile(dir/"old/notes.txt","keep");
+            configs::catalog(cacheRoot);
+            require(fs::exists(cached),"Offline startup pruned previews");
+            for(int failure=0;failure<3;++failure){
+                bool rejected=false;
+                try{
+                    configs::catalog(cacheRoot,true,[&](const string& path,size_t limit){
+                        if(failure==0) throw std::runtime_error("Offline");
+                        if(failure==1) return "invalid"s;
+                        if(path=="extra/player.cfg") return "exec bad"s;
+                        return source(path,limit);
+                    });
+                }catch(const std::exception&){rejected=true;}
+                require(rejected && fs::exists(cached) && fs::exists(dir/"old/shot.jpg"),"Failed refresh pruned previews");
+            }
+            auto online=configs::catalog(cacheRoot,true,source);
+            require(!fs::exists(dir/"diwoc") && !fs::exists(dir/"old/shot.jpg") &&
+                    readFile(dir/"old/notes.txt")=="keep" && readFile(dir/"extra/shot.jpg")=="frame","Prune removed profiles only");
+            require(image(sha("frame"))=="frame" && !fs::exists(dir/"diwoc"),"Late preview recreated removed cache");
+            require(online.profiles.at(0).id=="extra" && configs::catalog(cacheRoot).profiles.at(0).fov=="105","Offline snapshot");
+            writeFile(cacheRoot/"config-center/cache/catalog.json","broken");
+            require(configs::catalog(cacheRoot).profiles.size()==3,"Invalid cache fallback");
+            string original="seta name \"LocalPlayer\"\nseta r_windowedMode 11\nseta r_fullscreen 0\n"
+                "seta r_mapGreyScale 1\nseta r_nomip 1\nseta r_intensity 1.5\nseta r_mapOverBrightBits 1\n";
+            string binds="bind SPACE +moveup\nseta sensitivity 2.75\nseta cg_drawCrosshair 7\n"
+                "seta cg_crosshairStyle 1\nseta cg_crosshairUseRGB 1\nseta cg_crosshairRGB 0xFF0000FF\n";
+            string autoexec="set cg_fov 91\nset cg_drawGun 1\n";
+            writeFile(base/"qlaconfig.cfg",original);
+            writeFile(base/"qlarepconfig.cfg",binds);
+            writeFile(base/"autoexec.cfg",autoexec);
+            vector<string> connect={"+connect","127.0.0.1:27960"};
+            require(configs::arguments(opts,connect)==connect,"Personal launch");
+            configs::install(opts.root,diwoc);
+            require(configs::installed(opts.root,diwoc),"Download");
+            opts.profile=diwoc.id;
+            opts.profileGroups[diwoc.id]=configs::Graphics|configs::Models;
+            saveSettings(opts);
+            Options loaded;
+            loaded.root=opts.root;
+            loadSettings(loaded);
+            require(loaded.profile==diwoc.id && loaded.profileGroups==opts.profileGroups,"Persist settings");
+            auto args=configs::arguments(loaded,connect);
+            auto home=opts.root/"config-center"/"profiles"/"diwoc";
+            require(args==vector<string>{"+set","fs_homepath",home.u8string(),"+connect",connect.back()},"Isolated connection");
+            auto profile=home/"baseqz";
+            require(readFile(profile/"qlaconfig.cfg")==original && readFile(profile/"qlarepconfig.cfg")==binds,"Personal settings");
+            auto cfg=readFile(profile/"autoexec.cfg");
+            require(cfg.find(autoexec)==0 && cfg.find("cg_fov \"95\"")!=string::npos &&
+                    cfg.find("cg_crosshairStyle")==string::npos && cfg.find("cg_forceEnemyModel \"keel\"")!=string::npos &&
+                    fs::exists(profile/"brightitems"/"diwoc.cfg"),"Group selection");
+            require(readFile(base/"autoexec.cfg")==autoexec,"Personal autoexec was changed");
+            auto copies=configs::backups(opts.root);
+            require(copies.size()==1,"Automatic backup");
+            writeFile(base/"qlaconfig.cfg","test");
+            configs::restore(opts.root,copies.front());
+            require(readFile(base/"qlaconfig.cfg")==original && configs::backups(opts.root).size()==2,"Restore safety copy");
+            for(int i=0;i<11;++i){
+                SDL_Delay(2);
+                configs::backup(opts.root,false);
+            }
+            require(configs::backups(opts.root).size()==11,"Keep ten automatic and one manual backup");
+            auto downloads=opts.root/"config-center"/"downloads";
+            writeFile(downloads/"classic.cfg","set cg_fov 90\r\nset r_picmip 0\r\nset cg_drawGun 1\r\n"
+                "set cg_drawCrosshair 2\r\nset cg_crosshairSize 48\r\nset cg_crosshairColor 25\r\n");
+            require(configs::installed(opts.root,gallery.profiles.at(0)),"Upgrade Classic revision 1");
+            opts.profile="classic";
+            opts.profileGroups["classic"]=configs::Graphics|configs::Crosshair;
+            auto classicArgs=configs::arguments(opts,{});
+            auto classicCfg=readFile(fs::u8path(classicArgs.at(2))/"baseqz"/"autoexec.cfg");
+            require(classicCfg.find("r_mapGreyScale \"0\"")!=string::npos &&
+                    classicCfg.find("cg_crosshairStyle \"0\"")!=string::npos &&
+                    classicCfg.find("cg_crosshairUseRGB \"0\"")!=string::npos,"Override custom graphics and crosshair");
+            auto& mirage=gallery.profiles.at(2);
+            require(mirage.id=="mirage" && mirage.imageHashes.size()==5 && mirage.available==127 &&
+                    configs::filter(mirage.cfg,configs::Binds).find("bind q \"weapon 5\"")!=string::npos,"Mirage profile");
+            Options trial;
+            trial.root=opts.root/"steamapps/common/Quake Live";
+            fs::create_directories(trial.root/"baseqz");
+            configs::install(trial.root,mirage);
+            trial.profile=mirage.id;
+            auto runMirage=[&](){
+                return fs::u8path(configs::arguments(trial,{}).at(2))/"baseqz";
+            };
+            require(readFile(runMirage()/"autoexec.cfg").find("ui/hud3.txt")!=string::npos,"Missing Trix fallback");
+            auto trix=opts.root/"steamapps/workshop/content/282440/543326437/baseq3/ui/lmiol";
+            fs::create_directories(trix);
+            for(auto file:{"trix2_unbars.cfg","trix2.menu","scorebox.menu"}) writeFile(trix/file,"test");
+            auto mirageHome=runMirage();
+            require(readFile(mirageHome/"autoexec.cfg").find("ui/lmiol/trix2_unbars.cfg")!=string::npos &&
+                    readFile(mirageHome/"ui/lmiol/trix2.menu")=="test","Local Trix HUD");
+            trial.profileGroups[mirage.id]=configs::Graphics;
+            require(readFile(runMirage()/"autoexec.cfg").find("cg_hudFiles")==string::npos,"Optional HUD");
+            require(configs::filter(diwoc.cfg,configs::Crosshair).find("r_mapGreyScale")==string::npos &&
+                    configs::filter(diwoc.cfg,configs::Graphics).find("cg_crosshairStyle")==string::npos,"Independent overrides");
+            writeFile(downloads/"diwoc.cfg","set cg_fov 110\n");
+            require(!configs::installed(opts.root,diwoc),"Never replace customized profiles");
+            configs::install(opts.root,diwoc);
+            for(auto bad:{"set name someone","set r_mode 20","set r_fullscreen 1","set cg_fov 99;quit","exec test","bind w quit","bind q \"weapon 5;quit\"","set cg_hudFiles ../test","set cg_brightItemsConfig ../test"}){
+                bool rejected=false;
+                try {configs::filter(bad,127);}catch(...){rejected=true;}
+                require(rejected,"Unexpected setting accepted");
+            }
+            require(configs::filter("bind w +forward\nset sensitivity 3\nset s_volume 1",configs::Mouse)=="set sensitivity \"3\"\n","Optional groups");
+            std::cout<<"PASS: catalog, isolation, group selection, backups and restore\n";
+            return 0;
+        }
         if(argc==2 && string(argv[1])=="--instance-child"){
             require(!claimLauncher(),"Duplicate launcher acquired listener");
             return 0;
