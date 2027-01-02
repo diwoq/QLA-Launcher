@@ -22,8 +22,6 @@
 
 ![QLA Launcher · Серверы](docs/screenshots/servers.png)
 
-![QLA Launcher · Избранное](docs/screenshots/favorites.png)
-
 </details>
 </div>
 
